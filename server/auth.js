@@ -1,6 +1,15 @@
 const crypto = require('crypto');
 
-const TOKEN_SECRET = process.env.RENTTRUST_SECRET || crypto.createHash('sha256').update('renttrust-local-dev-secret-v1').digest('hex');
+const TOKEN_SECRET = process.env.RENTTRUST_SECRET || (
+  process.env.NODE_ENV === 'production'
+    ? ''
+    : crypto.createHash('sha256').update('renttrust-local-dev-secret-v1').digest('hex')
+);
+
+if (TOKEN_SECRET.length < 32) {
+  throw new Error('RENTTRUST_SECRET must be set to at least 32 characters in production.');
+}
+
 const COOKIE_NAME = 'rt_session';
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 

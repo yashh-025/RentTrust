@@ -1,11 +1,6 @@
 const path = require('path');
-const fs = require('fs');
 const { DatabaseSync } = require('node:sqlite');
-
-const DATA_DIR = path.join(__dirname, '..', 'data');
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
+const { DATA_DIR } = require('./storage');
 
 const DB_PATH = path.join(DATA_DIR, 'renttrust.db');
 const db = new DatabaseSync(DB_PATH);

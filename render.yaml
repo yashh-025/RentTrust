@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: renttrust
+    runtime: node
+    plan: starter
+    region: singapore
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    disk:
+      name: renttrust-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 22.16.0
+      - key: NODE_ENV
+        value: production
+      - key: RENTTRUST_DATA_DIR
+        value: /var/data/data
+      - key: RENTTRUST_UPLOAD_DIR
+        value: /var/data/uploads
+      - key: RENTTRUST_SECRET
+        generateValue: true
+      - key: RENTTRUST_ADMIN_EMAIL
+        value: admin@renttrust.in
+      - key: RENTTRUST_ADMIN_PASSWORD
+        sync: false

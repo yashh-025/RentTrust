@@ -10,7 +10,6 @@ Full-stack rental marketplace built from the **RentTrust Platform** Figma Make d
 ## Quick Start
 
 ```bash
-cd /home/antigravity/renttrust
 npm install
 npm start
 ```
@@ -19,7 +18,7 @@ The server automatically initializes and seeds `data/renttrust.db` on first boot
 
 Default URL: `http://localhost:3000`
 
-## Demo Accounts (also accessible via **View prototype** drawer in the app)
+Local demo accounts (also accessible via **View prototype** drawer in the app):
 
 | Role | Email | Password | Portal |
 |---|---|---|---|
@@ -28,6 +27,18 @@ Default URL: `http://localhost:3000`
 | **Unverified Tenant** | `rohan.tenant@renttrust.in` | `Tenant@123` | `#/dashboard` |
 | **Property Owner** | `owner@renttrust.in` | `Owner@123` | `#/owner` |
 | **Admin (Restricted)** | `admin@renttrust.in` | `Admin@123` | `#/admin` *(via Admin Login only)* |
+
+## Deploy on Render
+
+The `render.yaml` Blueprint deploys the Node app and attaches a persistent 1 GB disk for its SQLite database and uploaded files. Render requires a paid web service plan for persistent disks; check Render's current pricing before deploying.
+
+1. Push or select the `fullstack-app` branch in GitHub.
+2. In Render, choose **New → Blueprint**, connect this repository, and select the `fullstack-app` branch.
+3. Before confirming, set the requested `RENTTRUST_ADMIN_PASSWORD` to a unique password of at least 16 characters. Keep it private; the Blueprint generates the session-signing secret.
+4. Deploy the Blueprint. Render builds the app, creates the persistent disk, initializes and seeds the SQLite database on first startup, and supplies the public URL when deployment is healthy.
+5. Open that URL and sign in to the Admin Portal as `admin@renttrust.in` with the password you supplied.
+
+Production demo-account quick-login controls are hidden, and the seeded tenant/owner demo passwords are randomized. The administrator password must be supplied as a secret for the first production seed. The disk preserves the database and uploaded files across deploys; keep backups of important user data.
 
 ## Core Trust Workflows Implemented
 1. **Free-to-browse sample listings**: No login required to browse the 15 unverified Pune listings.
