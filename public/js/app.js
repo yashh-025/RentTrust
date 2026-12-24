@@ -4,6 +4,7 @@ const App = {
   adminTab: 'docs',
   mobileOpen: false,
   demoMode: window.RENTTRUST_DEMO_MODE !== false,
+  verificationToken: '',
 
   async init() {
     window.addEventListener('hashchange', () => this.render());
@@ -515,7 +516,8 @@ const App = {
             </div>
             <div class="field">
               <label for="auth-phone">Phone Number</label>
-              <input id="auth-phone" name="phone" class="input" placeholder="+91 98XXX XXXXX" />
+              <input id="auth-phone" name="phone" type="tel" class="input" placeholder="+919876543210" pattern="\\+[1-9][0-9]{7,14}" autocomplete="tel" required />
+              <small class="form-hint">Include your country code, e.g. +91 for India.</small>
             </div>
           ` : ''}
           <div class="field">
@@ -568,6 +570,11 @@ const App = {
                 role,
               };
           const res = await API.post(isLogin ? '/api/auth/login' : '/api/auth/register', payload);
+          if (!isLogin && res.verification_required) {
+            closeModal();
+            this.openVerificationModal(res.verification_token, res.user);
+            return;
+          }
           API.setToken(res.token);
           this.user = res.user;
           closeModal();
@@ -575,6 +582,11 @@ const App = {
           await this.refreshSession();
           location.hash = res.user.role === 'owner' ? '#/owner' : '#/dashboard';
         } catch (err) {
+          if (isLogin && err.data && err.data.verification_required) {
+            closeModal();
+            this.openVerificationModal(err.data.verification_token, err.data.user);
+            return;
+          }
           errBox.textContent = err.message;
           errBox.classList.remove('hidden');
         }
@@ -582,6 +594,99 @@ const App = {
     };
 
     renderModal();
+  },
+
+  openVerificationModal(token, user) {
+    this.verificationToken = token;
+    const channelPanel = (channel, label, destination, verified) => `
+      <section class="role-switch-card" style="display:flex;flex-direction:column;gap:10px;">
+        <div>
+          <strong>${label}</strong>
+          <div class="form-hint">${esc(destination)}</div>
+          <div id="${channel}-verification-status" class="form-hint" aria-live="polite">${verified ? 'Verified.' : 'Not verified yet.'}</div>
+        </div>
+        ${verified ? '' : `
+          <button type="button" class="btn btn-outline btn-sm" data-send-verification="${channel}">Send ${label.toLowerCase()} code</button>
+          <form data-confirm-verification="${channel}" style="display:flex;gap:8px;">
+            <input class="input" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code" aria-label="${label} verification code" required />
+            <button type="submit" class="btn btn-primary btn-sm">Verify</button>
+          </form>
+        `}
+      </section>
+    `;
+
+    openModal(`
+      <div style="margin-bottom:18px;">
+        <h2 style="margin:0 0 4px;font-family:var(--font-display);font-size:1.45rem;">Verify your contact details</h2>
+        <p class="form-hint" style="margin:0;">Enter the codes sent to your email and phone to activate your account.</p>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        ${channelPanel('email', 'Email', user.email, user.email_verified)}
+        ${channelPanel('phone', 'Phone', user.phone, user.phone_verified)}
+      </div>
+    `, { wide: true });
+
+    document.querySelectorAll('[data-send-verification]').forEach((button) => {
+      button.addEventListener('click', () => this.sendVerificationCode(button.dataset.sendVerification));
+    });
+    document.querySelectorAll('[data-confirm-verification]').forEach((form) => {
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const code = new FormData(form).get('code');
+        this.confirmVerification(form.dataset.confirmVerification, code);
+      });
+    });
+
+    if (!user.email_verified) this.sendVerificationCode('email');
+    if (!user.phone_verified) this.sendVerificationCode('phone');
+  },
+
+  async sendVerificationCode(channel) {
+    const status = document.getElementById(`${channel}-verification-status`);
+    if (!status || !this.verificationToken) return;
+    status.textContent = 'Sending code…';
+    try {
+      const result = await API.post('/api/auth/verify/send', {
+        verification_token: this.verificationToken,
+        channel,
+      });
+      status.textContent = result.development_code
+        ? `Local development code: ${result.development_code}`
+        : result.message;
+    } catch (err) {
+      status.textContent = err.message;
+    }
+  },
+
+  async confirmVerification(channel, code) {
+    try {
+      const result = await API.post('/api/auth/verify/confirm', {
+        verification_token: this.verificationToken,
+        channel,
+        code,
+      });
+      if (!result.complete) {
+        const status = document.getElementById(`${channel}-verification-status`);
+        if (status) status.textContent = 'Verified.';
+        const resendButton = document.querySelector(`[data-send-verification="${channel}"]`);
+        const form = document.querySelector(`[data-confirm-verification="${channel}"]`);
+        if (resendButton) resendButton.disabled = true;
+        if (form) form.querySelectorAll('input, button').forEach((element) => { element.disabled = true; });
+        toast(result.message, 'default');
+        return;
+      }
+
+      API.setToken(result.token);
+      this.user = result.user;
+      this.verificationToken = '';
+      closeModal();
+      toast(`Email and phone verified. Welcome, ${result.user.name}!`, 'success');
+      await this.refreshSession();
+      location.hash = result.user.role === 'owner' ? '#/owner' : '#/dashboard';
+    } catch (err) {
+      const status = document.getElementById(`${channel}-verification-status`);
+      if (status) status.textContent = err.message;
+    }
   },
 
   openAdminLoginModal() {

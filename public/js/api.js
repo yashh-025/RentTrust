@@ -46,6 +46,7 @@ const API = {
       const err = new Error(msg);
       err.status = res.status;
       err.code = data && data.code;
+      err.data = data;
       throw err;
     }
 

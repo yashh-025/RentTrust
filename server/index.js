@@ -7,6 +7,7 @@ const multer = require('multer');
 
 const { db, logAudit } = require('./db');
 const { seed } = require('./seed');
+const contactVerificationRoutes = require('./contact-verification');
 const {
   hashPassword,
   verifyPassword,
@@ -271,6 +272,9 @@ app.post('/api/auth/register', (req, res) => {
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim())) {
     return res.status(400).json({ error: 'A valid email address is required.' });
   }
+  if (!phone || !/^\+[1-9]\d{7,14}$/.test(String(phone).trim())) {
+    return res.status(400).json({ error: 'Enter a phone number in international format, such as +919876543210.' });
+  }
   if (!password || String(password).length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
   }
@@ -291,15 +295,20 @@ app.post('/api/auth/register', (req, res) => {
   if (existing) {
     return res.status(409).json({ error: 'An account with this email already exists.' });
   }
+  const normalizedPhone = String(phone).trim();
+  const existingPhone = db.prepare('SELECT id FROM users WHERE phone = ?').get(normalizedPhone);
+  if (existingPhone) {
+    return res.status(409).json({ error: 'An account with this phone number already exists.' });
+  }
 
   const now = new Date().toISOString();
   const result = db.prepare(`
-    INSERT INTO users (name, email, phone, password_hash, role, verification_status, verification_note, occupation, is_active, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+    INSERT INTO users (name, email, phone, password_hash, role, verification_status, verification_note, occupation, is_active, email_verified, phone_verified, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, ?)
   `).run(
     String(name).trim(),
     normalizedEmail,
-    String(phone || '').trim(),
+    normalizedPhone,
     hashPassword(password),
     chosenRole,
     chosenRole === 'owner' ? 'verified' : 'unsubmitted',
@@ -311,11 +320,18 @@ app.post('/api/auth/register', (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(result.lastInsertRowid));
   logAudit(user.id, 'USER_REGISTER', 'user', user.id, `New ${chosenRole} account created: ${normalizedEmail}`);
 
-  const token = signToken({ uid: user.id, role: user.role });
-  setSessionCookie(res, token);
-
-  res.status(201).json({ user: sanitizeUser(user), token });
+  const verificationToken = signToken(
+    { uid: user.id, role: user.role, purpose: 'contact-verification' },
+    15 * 60 * 1000
+  );
+  res.status(201).json({
+    verification_required: true,
+    verification_token: verificationToken,
+    user: sanitizeUser(user),
+  });
 });
+
+app.use('/api/auth/verify', contactVerificationRoutes);
 
 app.post('/api/auth/login', (req, res) => {
   const { email, password } = req.body || {};
@@ -330,6 +346,18 @@ app.post('/api/auth/login', (req, res) => {
   }
   if (!user.is_active) {
     return res.status(403).json({ error: 'This account has been deactivated. Contact RentTrust support.' });
+  }
+  if (!user.email_verified || !user.phone_verified) {
+    const verificationToken = signToken(
+      { uid: user.id, role: user.role, purpose: 'contact-verification' },
+      15 * 60 * 1000
+    );
+    return res.status(403).json({
+      error: 'Verify both your email address and phone number before signing in.',
+      verification_required: true,
+      verification_token: verificationToken,
+      user: sanitizeUser(user),
+    });
   }
   if (user.role === 'admin') {
     return res.status(403).json({

@@ -121,6 +121,36 @@ function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_reviews_property ON reviews(property_id);
     CREATE INDEX IF NOT EXISTS idx_docs_user ON tenant_documents(user_id);
   `);
+
+  const userColumns = new Set(
+    db.prepare('PRAGMA table_info(users)').all().map((column) => column.name)
+  );
+  if (!userColumns.has('email_verified')) {
+    db.exec('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!userColumns.has('phone_verified')) {
+    db.exec('ALTER TABLE users ADD COLUMN phone_verified INTEGER NOT NULL DEFAULT 1');
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS contact_verification_codes (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      channel TEXT NOT NULL CHECK(channel IN ('email', 'phone')),
+      code_hash TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, channel)
+    );
+
+    CREATE TABLE IF NOT EXISTS contact_verification_rate_limits (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      channel TEXT NOT NULL CHECK(channel IN ('email', 'phone')),
+      window_started_at TEXT NOT NULL,
+      sent_count INTEGER NOT NULL DEFAULT 1,
+      last_sent_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, channel)
+    );
+  `);
 }
 
 function logAudit(actorId, action, entityType, entityId, details) {
