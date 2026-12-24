@@ -7,10 +7,13 @@ The owner API is in `Backend/`. From that directory, install its dependencies an
 
 ```sh
 npm ci
+mysql --host=localhost --port=3307 --user=root --password < db/schema.sql
 DB_HOST=localhost DB_USER=root DB_PASSWORD=your-local-db-password DB_NAME=renttrust DB_PORT=3307 npm start
 ```
 
 The server listens on `127.0.0.1:3000` by default. Configure `HOST` and `PORT` to change the bind address and port. The MySQL connection uses the `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, and `DB_PORT` environment variables; defaults are `localhost`, `root`, an empty password, `renttrust`, and `3307`.
+
+The schema requires MySQL 8.0 or later and creates the `renttrust` database, owner/property tables, and relationship tables checked by property deletion. Use the same connection details for schema import and API startup.
 
 Available routes:
 
