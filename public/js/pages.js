@@ -1,4 +1,27 @@
 /* RentTrust Page Views */
+function renderAccountDeletionPanel(user) {
+  const consequences = user.role === 'owner'
+    ? 'Your account, all property listings, rental requests, reviews, and saved-property records will be permanently deleted.'
+    : 'Your account, verification documents, rental requests, reviews, and saved properties will be permanently deleted.';
+
+  return `
+    <div class="panel-card" style="border:1px solid var(--crimson-200);">
+      <h2 style="margin:0 0 8px;font-size:1.15rem;color:var(--crimson-700);">Delete account permanently</h2>
+      <p class="form-hint" style="margin:0 0 16px;">${consequences} This cannot be undone.</p>
+      <form id="delete-account-form" style="display:flex;flex-direction:column;gap:12px;max-width:520px;">
+        <div class="field">
+          <label for="delete-account-email">Type your account email to confirm: ${esc(user.email)}</label>
+          <input id="delete-account-email" name="confirmation" type="email" class="input" autocomplete="email" required />
+        </div>
+        <div class="field">
+          <label for="delete-account-password">Current password</label>
+          <input id="delete-account-password" name="password" type="password" class="input" autocomplete="current-password" required />
+        </div>
+        <button type="submit" class="btn btn-danger" style="align-self:flex-start;">Permanently delete my account</button>
+      </form>
+    </div>`;
+}
+
 const Pages = {
   // =======================
   // 1. HOME (Matches Figma Make Design)
@@ -787,6 +810,8 @@ const Pages = {
               ? `<div class="listings-grid">${saved.map(renderPropertyCard).join('')}</div>`
               : `<div class="empty-state">Click the heart icon on any listing to save it here.</div>`}
           </div>
+
+          ${u.role === 'tenant' ? renderAccountDeletionPanel(u) : ''}
         </div>
       </section>
     `;
@@ -905,6 +930,8 @@ const Pages = {
                 </table>
               </div>` : `<div class="empty-state">You haven't listed any properties yet. Click "+ List New Property" above.</div>`}
           </div>
+
+          ${App.user.role === 'owner' ? renderAccountDeletionPanel(App.user) : ''}
         </div>
       </section>
     `;

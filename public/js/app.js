@@ -326,6 +326,34 @@ const App = {
         }
       });
     }
+
+    const deleteAccountForm = document.getElementById('delete-account-form');
+    if (deleteAccountForm) {
+      deleteAccountForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const formData = new FormData(deleteAccountForm);
+        const button = deleteAccountForm.querySelector('button[type="submit"]');
+        if (!confirm('This permanently deletes your account and cannot be undone. Continue?')) return;
+        button.disabled = true;
+        try {
+          await API.request('/api/auth/account', {
+            method: 'DELETE',
+            body: {
+              confirmation: formData.get('confirmation'),
+              password: formData.get('password'),
+            },
+          });
+          API.setToken('');
+          this.user = null;
+          toast('Your account has been permanently deleted.', 'success');
+          await this.refreshSession();
+          location.hash = '#/';
+        } catch (err) {
+          toast(err.message, 'error');
+          button.disabled = false;
+        }
+      });
+    }
   },
 
   // =======================

@@ -63,9 +63,12 @@ New account registration cannot deliver codes until both providers are configure
 ## Key API Endpoints
 - `GET /api/health` · `GET /api/stats`
 - `POST /api/auth/register` · `POST /api/auth/verify/send` · `POST /api/auth/verify/confirm` · `POST /api/auth/login` · `POST /api/auth/admin-login` · `POST /api/auth/logout` · `GET /api/auth/me`
+- `DELETE /api/auth/account` · Authenticated tenants and owners must provide their current password and exact account email; owner properties and related history are deleted with the account.
 - `GET /api/properties` · `GET /api/properties/:id` · `POST /api/properties/:id/save`
 - `POST /api/properties/:id/requests` · `PATCH /api/requests/:id/cancel`
 - `POST /api/properties/:id/reviews` · `DELETE /api/reviews/:id`
 - `GET /api/tenant/dashboard` · `POST /api/tenant/documents` · `GET /api/documents/:id/file`
 - `GET /api/owner/dashboard` · `POST /api/owner/properties` · `PATCH /api/owner/properties/:id` · `DELETE /api/owner/properties/:id` · `PATCH /api/owner/requests/:id/decision`
+
+Owners can delete one listing independently with `DELETE /api/owner/properties/:id`; deleting a listing does not delete the owner account.
 - `GET /api/admin/overview` · `PATCH /api/admin/documents/:id/review` · `PATCH /api/admin/properties/:id/verify` · `PATCH /api/admin/users/:id/status`

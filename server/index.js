@@ -399,6 +399,57 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
+app.delete('/api/auth/account', requireAuth, (req, res) => {
+  if (!['tenant', 'owner'].includes(req.user.role)) {
+    return res.status(403).json({ error: 'Only tenant and owner accounts can be deleted here.' });
+  }
+
+  const { password, confirmation } = req.body || {};
+  if (typeof password !== 'string' || !password) {
+    return res.status(400).json({ error: 'Enter your password to delete your account.' });
+  }
+  if (confirmation !== req.user.email) {
+    return res.status(400).json({ error: 'Type your account email exactly to confirm deletion.' });
+  }
+  if (!verifyPassword(password, req.user.password_hash)) {
+    return res.status(401).json({ error: 'The password you entered is incorrect.' });
+  }
+
+  const documentFiles = db.prepare('SELECT stored_filename FROM tenant_documents WHERE user_id = ?')
+    .all(req.user.id)
+    .map((row) => ({ directory: DOC_UPLOAD_DIR, filename: row.stored_filename }));
+  const propertyFiles = req.user.role === 'owner'
+    ? db.prepare('SELECT image_url FROM properties WHERE owner_id = ?')
+      .all(req.user.id)
+      .map((row) => {
+        const prefix = '/uploads/properties/';
+        return row.image_url.startsWith(prefix)
+          ? { directory: PROP_UPLOAD_DIR, filename: row.image_url.slice(prefix.length) }
+          : null;
+      })
+      .filter(Boolean)
+    : [];
+
+  logAudit(req.user.id, 'ACCOUNT_DELETE', 'user', req.user.id, `${req.user.role} permanently deleted their account.`);
+  const result = db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
+  if (!result.changes) {
+    return res.status(404).json({ error: 'Account not found.' });
+  }
+
+  for (const { directory, filename } of [...documentFiles, ...propertyFiles]) {
+    const safeFilename = path.basename(filename);
+    if (!safeFilename || safeFilename !== filename) continue;
+    try {
+      fs.unlinkSync(path.join(directory, safeFilename));
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error('Account upload cleanup error:', error);
+    }
+  }
+
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
 app.get('/api/auth/me', (req, res) => {
   if (!req.user) {
     return res.json({ user: null, saved_ids: [] });
