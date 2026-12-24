@@ -26,3 +26,13 @@ services:
         value: admin@renttrust.in
       - key: RENTTRUST_ADMIN_PASSWORD
         sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RENTTRUST_EMAIL_FROM
+        sync: false
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_FROM_NUMBER
+        sync: false

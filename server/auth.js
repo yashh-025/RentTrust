@@ -36,12 +36,12 @@ function base64UrlDecode(value) {
   return Buffer.from(value, 'base64url').toString('utf8');
 }
 
-function signToken(payload) {
+function signToken(payload, ttlMs = TOKEN_TTL_MS) {
   const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const body = base64UrlEncode(JSON.stringify({
     ...payload,
     iat: Date.now(),
-    exp: Date.now() + TOKEN_TTL_MS,
+    exp: Date.now() + ttlMs,
   }));
   const signature = crypto
     .createHmac('sha256', TOKEN_SECRET)
@@ -84,6 +84,8 @@ function sanitizeUser(user) {
     role: user.role,
     verification_status: user.verification_status,
     verification_note: user.verification_note || '',
+    email_verified: Boolean(user.email_verified),
+    phone_verified: Boolean(user.phone_verified),
     occupation: user.occupation || '',
     is_active: Boolean(user.is_active),
     created_at: user.created_at,

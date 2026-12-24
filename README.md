@@ -18,6 +18,8 @@ The server automatically initializes and seeds `data/renttrust.db` on first boot
 
 Default URL: `http://localhost:3000`
 
+Copy `.env.example` to `.env` before local development (`Copy-Item .env.example .env` in PowerShell, or `cp .env.example .env` on macOS/Linux). Set `RENTTRUST_SECRET` to a random secret and keep `RENTTRUST_DEV_OTP=true` only on your local machine; the development mode shows the generated codes in the verification dialog instead of sending real messages. Do not enable development OTP mode on a public server.
+
 Local demo accounts (also accessible via **View prototype** drawer in the app):
 
 | Role | Email | Password | Portal |
@@ -28,17 +30,27 @@ Local demo accounts (also accessible via **View prototype** drawer in the app):
 | **Property Owner** | `owner@renttrust.in` | `Owner@123` | `#/owner` |
 | **Admin (Restricted)** | `admin@renttrust.in` | `Admin@123` | `#/admin` *(via Admin Login only)* |
 
+## Verify email and phone
+
+New tenant and owner registrations must verify both their email address and phone number before signing in. The phone number must include its country calling code in E.164 format, for example `+919876543210`. Codes expire after 10 minutes, allow five incorrect attempts, and are limited to five sends per contact per hour with at least one minute between sends.
+
+Production email delivery uses the Resend API. Configure `RESEND_API_KEY` and `RENTTRUST_EMAIL_FROM`; the sender address must belong to a verified domain in Resend. Production SMS delivery uses Twilio; configure `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER`. Twilio trial accounts may only send to verified recipient numbers, SMS charges may apply, and sending to India may require enabling India in Twilio's geographic permissions.
+
+Set these provider credentials as private environment variables in the hosting dashboard, never in the repository. The app does not expose OTPs in production responses. Existing seeded and migrated accounts remain verified.
+
 ## Deploy on Render
 
 The `render.yaml` Blueprint deploys the Node app and attaches a persistent 1 GB disk for its SQLite database and uploaded files. Render requires a paid web service plan for persistent disks; check Render's current pricing before deploying.
 
 1. Push or select the `fullstack-app` branch in GitHub.
 2. In Render, choose **New → Blueprint**, connect this repository, and select the `fullstack-app` branch.
-3. Before confirming, set the requested `RENTTRUST_ADMIN_PASSWORD` to a unique password of at least 16 characters. Keep it private; the Blueprint generates the session-signing secret.
+3. Before confirming, set the requested `RENTTRUST_ADMIN_PASSWORD` to a unique password of at least 16 characters and enter the Resend and Twilio provider settings. Keep all credentials private; the Blueprint generates the session-signing secret.
 4. Deploy the Blueprint. Render builds the app, creates the persistent disk, initializes and seeds the SQLite database on first startup, and supplies the public URL when deployment is healthy.
 5. Open that URL and sign in to the Admin Portal as `admin@renttrust.in` with the password you supplied.
 
 Production demo-account quick-login controls are hidden, and the seeded tenant/owner demo passwords are randomized. The administrator password must be supplied as a secret for the first production seed. The disk preserves the database and uploaded files across deploys; keep backups of important user data.
+
+New account registration cannot deliver codes until both providers are configured.
 
 ## Core Trust Workflows Implemented
 1. **Free-to-browse sample listings**: No login required to browse the 15 unverified Pune listings.
@@ -50,7 +62,7 @@ Production demo-account quick-login controls are hidden, and the seeded tenant/o
 
 ## Key API Endpoints
 - `GET /api/health` · `GET /api/stats`
-- `POST /api/auth/register` · `POST /api/auth/login` · `POST /api/auth/admin-login` · `POST /api/auth/logout` · `GET /api/auth/me`
+- `POST /api/auth/register` · `POST /api/auth/verify/send` · `POST /api/auth/verify/confirm` · `POST /api/auth/login` · `POST /api/auth/admin-login` · `POST /api/auth/logout` · `GET /api/auth/me`
 - `GET /api/properties` · `GET /api/properties/:id` · `POST /api/properties/:id/save`
 - `POST /api/properties/:id/requests` · `PATCH /api/requests/:id/cancel`
 - `POST /api/properties/:id/reviews` · `DELETE /api/reviews/:id`
