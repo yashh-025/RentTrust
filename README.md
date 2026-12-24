@@ -1,19 +1,21 @@
 # RentTrust
 RentTrust is a rental property platform designed to make renting safer, easier, and more transparent. It connects property owners and tenants, helps users discover rental properties, and builds trust through verified listings, transparent information, and a reliable rental process.
 
-## Owner API
+## Run locally
 
-The owner API is in `Backend/`. From that directory, install its dependencies and start the server:
+Install Docker Desktop (or Docker Engine with the Compose plugin), then from the repository root run:
 
 ```sh
-npm ci
-mysql --host=localhost --port=3307 --user=root --password < db/schema.sql
-DB_HOST=localhost DB_USER=root DB_PASSWORD=your-local-db-password DB_NAME=renttrust DB_PORT=3307 npm start
+docker compose up --build
 ```
 
-The server listens on `127.0.0.1:3000` by default. Configure `HOST` and `PORT` to change the bind address and port. The MySQL connection uses the `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, and `DB_PORT` environment variables; defaults are `localhost`, `root`, an empty password, `renttrust`, and `3307`.
+This starts MySQL 8, initializes the schema, adds a sample owner and property, and starts the API. The database is stored in a Docker volume, so it remains between restarts. Stop the services with `Ctrl+C` or `docker compose down`; the data volume is preserved.
 
-The schema requires MySQL 8.0 or later and creates the `renttrust` database, owner/property tables, and relationship tables checked by property deletion. Use the same connection details for schema import and API startup.
+The API is available at `http://127.0.0.1:3000`. To check the sample data, open `http://127.0.0.1:3000/api/owners/1` or `http://127.0.0.1:3000/api/owners/1/properties`.
+
+The local database uses development-only default passwords. To override them, create a root `.env` file with `MYSQL_ROOT_PASSWORD` and `MYSQL_PASSWORD` set before starting Compose. Do not reuse these local defaults for a deployed environment.
+
+The standalone MySQL schema in `Backend/db/schema.sql` requires MySQL 8.0 or later. It creates the `renttrust` database, owner/property tables, and relationship tables checked by property deletion.
 
 Available routes:
 
@@ -22,4 +24,4 @@ Available routes:
 - `GET /api/owners/:ownerId/properties` - list the owner's properties
 - `GET /api/owners/:ownerId/dashboard` - fetch property statistics
 
-These endpoints currently have no authentication or authorization. The server therefore binds to loopback by default; do not expose it on a network until access control is added.
+These endpoints currently have no authentication or authorization. The Compose setup binds the API to loopback only; do not expose it on a network until access control is added. For direct `npm start` use outside Compose, the server also binds to loopback by default.
