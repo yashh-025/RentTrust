@@ -1,0 +1,10 @@
+node_modules/
+data/*.db
+data/*.db-shm
+data/*.db-wal
+uploads/properties/*
+!uploads/properties/.gitkeep
+uploads/documents/*
+!uploads/documents/sample-*.txt
+.env
+.DS_Store
