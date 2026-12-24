@@ -19,13 +19,8 @@ const {
 } = require('./auth');
 
 // Ensure upload directories exist
-const ROOT_DIR = path.join(__dirname, '..');
+const { ROOT_DIR, DOC_UPLOAD_DIR, PROP_UPLOAD_DIR } = require('./storage');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
-const DOC_UPLOAD_DIR = path.join(ROOT_DIR, 'uploads', 'documents');
-const PROP_UPLOAD_DIR = path.join(ROOT_DIR, 'uploads', 'properties');
-[DOC_UPLOAD_DIR, PROP_UPLOAD_DIR].forEach((dir) => {
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-});
 
 // Auto-seed database on first boot
 seed();
@@ -41,6 +36,13 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
+});
+
+app.get('/runtime-config.js', (_, res) => {
+  res
+    .type('application/javascript')
+    .set('Cache-Control', 'no-store')
+    .send(`window.RENTTRUST_DEMO_MODE = ${process.env.NODE_ENV !== 'production'};`);
 });
 
 // Public static files & property images (verification docs are NEVER served statically!)

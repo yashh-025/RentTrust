@@ -3,6 +3,7 @@ const App = {
   user: null,
   adminTab: 'docs',
   mobileOpen: false,
+  demoMode: window.RENTTRUST_DEMO_MODE !== false,
 
   async init() {
     window.addEventListener('hashchange', () => this.render());
@@ -60,12 +61,12 @@ const App = {
           <span>${esc(u.name.split(' ')[0])} · ${esc(dashLabel)}</span>
         </a>
         <button type="button" class="btn btn-ghost btn-sm" onclick="App.logout()">Log out</button>
-        <button type="button" class="btn btn-primary btn-sm" onclick="App.openPrototypeDrawer()">View prototype</button>
+        ${this.demoMode ? '<button type="button" class="btn btn-primary btn-sm" onclick="App.openPrototypeDrawer()">View prototype</button>' : ''}
       `
       : `
         <button type="button" class="btn btn-ghost btn-sm" onclick="App.openAuthModal('login')">Log in</button>
         <button type="button" class="btn btn-primary btn-sm" onclick="App.openAuthModal('register')">Create account</button>
-        <button type="button" class="btn btn-primary btn-sm" onclick="App.openPrototypeDrawer()">View prototype</button>
+        ${this.demoMode ? '<button type="button" class="btn btn-primary btn-sm" onclick="App.openPrototypeDrawer()">View prototype</button>' : ''}
       `;
 
     header.innerHTML = `
@@ -103,7 +104,7 @@ const App = {
             <button type="button" class="btn btn-outline btn-full" onclick="App.openAuthModal('login');App.toggleMobileMenu(false)">Log in</button>
             <button type="button" class="btn btn-primary btn-full" onclick="App.openAuthModal('register');App.toggleMobileMenu(false)">Create account</button>
           `}
-        <button type="button" class="btn btn-primary btn-full" onclick="App.openPrototypeDrawer();App.toggleMobileMenu(false)">View prototype</button>
+        ${this.demoMode ? '<button type="button" class="btn btn-primary btn-full" onclick="App.openPrototypeDrawer();App.toggleMobileMenu(false)">View prototype</button>' : ''}
       </div>
     `;
   },
@@ -146,7 +147,7 @@ const App = {
             <button type="button" onclick="App.openAuthModal('login')">Tenant / Owner Login</button>
             <button type="button" onclick="App.openAuthModal('register')">Create account</button>
             <button type="button" onclick="App.openAdminLoginModal()">Admin Login</button>
-            <button type="button" onclick="App.openPrototypeDrawer()">View prototype roles</button>
+            ${this.demoMode ? '<button type="button" onclick="App.openPrototypeDrawer()">View prototype roles</button>' : ''}
           </div>
         </div>
         <div class="footer-bottom">
@@ -533,9 +534,11 @@ const App = {
             ? `New to RentTrust? <button type="button" style="border:none;background:none;color:var(--crimson-600);font-weight:700;padding:0;" onclick="App.openAuthModal('register')">Create account</button>`
             : `Already have an account? <button type="button" style="border:none;background:none;color:var(--crimson-600);font-weight:700;padding:0;" onclick="App.openAuthModal('login')">Log in</button>`}
         </div>
-        <div style="margin-top:10px;text-align:center;font-size:0.8rem;">
-          <button type="button" style="border:none;background:none;color:var(--ink-500);padding:0;" onclick="App.openPrototypeDrawer()">Need demo credentials? View prototype →</button>
-        </div>
+        ${this.demoMode ? `
+          <div style="margin-top:10px;text-align:center;font-size:0.8rem;">
+            <button type="button" style="border:none;background:none;color:var(--ink-500);padding:0;" onclick="App.openPrototypeDrawer()">Need demo credentials? View prototype →</button>
+          </div>
+        ` : ''}
       `);
 
       const toggle = document.getElementById('role-toggle');
@@ -740,6 +743,7 @@ const App = {
   // Prototype Drawer (Quick Role Preview & Demo Sign-in)
   // =======================
   openPrototypeDrawer() {
+    if (!this.demoMode) return;
     const root = document.getElementById('drawer-root');
     root.innerHTML = `
       <div class="drawer-panel">
@@ -808,6 +812,7 @@ const App = {
   },
 
   async quickDemoLogin(email, password, isAdmin, targetHash) {
+    if (!this.demoMode) return;
     try {
       const res = await API.post(isAdmin ? '/api/auth/admin-login' : '/api/auth/login', { email, password });
       API.setToken(res.token);

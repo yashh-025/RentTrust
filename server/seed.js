@@ -1,7 +1,25 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { db, logAudit } = require('./db');
 const { hashPassword } = require('./auth');
+const { DOC_UPLOAD_DIR } = require('./storage');
+
+const ADMIN_EMAIL = process.env.RENTTRUST_ADMIN_EMAIL || 'admin@renttrust.in';
+
+function seedPassword(email, localPassword) {
+  if (process.env.NODE_ENV !== 'production') return localPassword;
+
+  if (email === ADMIN_EMAIL) {
+    const password = process.env.RENTTRUST_ADMIN_PASSWORD || '';
+    if (password.length < 16) {
+      throw new Error('RENTTRUST_ADMIN_PASSWORD must be set to at least 16 characters for the first production seed.');
+    }
+    return password;
+  }
+
+  return crypto.randomBytes(32).toString('base64url');
+}
 
 function slugify(text) {
   return String(text)
@@ -11,9 +29,7 @@ function slugify(text) {
 }
 
 function ensureSampleDocFile(filename, content) {
-  const dir = path.join(__dirname, '..', 'uploads', 'documents');
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  const fullPath = path.join(dir, filename);
+  const fullPath = path.join(DOC_UPLOAD_DIR, filename);
   if (!fs.existsSync(fullPath)) {
     fs.writeFileSync(fullPath, content, 'utf8');
   }
@@ -32,12 +48,12 @@ function seed() {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
   `);
 
-  // Seed core accounts (password documented in Prototype drawer & README for local testing)
+  // Keep the shared demo passwords local-only; production accounts get random passwords.
   const adminRes = insertUser.run(
     'Meera Kulkarni',
-    'admin@renttrust.in',
+    ADMIN_EMAIL,
     '+91 98220 00001',
-    hashPassword('Admin@123'),
+    hashPassword(seedPassword(ADMIN_EMAIL, 'Admin@123')),
     'admin',
     'verified',
     'Authorised RentTrust platform administrator.',
@@ -50,7 +66,7 @@ function seed() {
     'Rajesh Deshmukh',
     'owner@renttrust.in',
     '+91 98221 44120',
-    hashPassword('Owner@123'),
+    hashPassword(seedPassword('owner@renttrust.in', 'Owner@123')),
     'owner',
     'verified',
     'Ownership proof verified for Pune listings.',
@@ -63,7 +79,7 @@ function seed() {
     'Snehal Joshi',
     'snehal.owner@renttrust.in',
     '+91 98223 55890',
-    hashPassword('Owner@123'),
+    hashPassword(seedPassword('snehal.owner@renttrust.in', 'Owner@123')),
     'owner',
     'verified',
     'Ownership proof verified for Karve Nagar & Warje.',
@@ -76,7 +92,7 @@ function seed() {
     'Aarav Patil',
     'tenant@renttrust.in',
     '+91 97654 11223',
-    hashPassword('Tenant@123'),
+    hashPassword(seedPassword('tenant@renttrust.in', 'Tenant@123')),
     'tenant',
     'verified',
     'Government ID and employment letter verified by RentTrust team.',
@@ -89,7 +105,7 @@ function seed() {
     'Priya Nair',
     'priya.tenant@renttrust.in',
     '+91 97654 88990',
-    hashPassword('Tenant@123'),
+    hashPassword(seedPassword('priya.tenant@renttrust.in', 'Tenant@123')),
     'tenant',
     'pending',
     'Document uploaded and queued for admin review.',
@@ -102,7 +118,7 @@ function seed() {
     'Rohan Gokhale',
     'rohan.tenant@renttrust.in',
     '+91 98500 33445',
-    hashPassword('Tenant@123'),
+    hashPassword(seedPassword('rohan.tenant@renttrust.in', 'Tenant@123')),
     'tenant',
     'unsubmitted',
     '',
