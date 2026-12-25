@@ -8,57 +8,39 @@ const path = require('node:path');
 const { after, before, test } = require('node:test');
 
 const root = path.join(__dirname, '..');
-let server;
-let port;
-let dataDirectory;
-let baseUrl;
+let server, port, dataDirectory, baseUrl;
+const STRONG_PW = 'StrongPass@123';
 
 async function getAvailablePort() {
   const listener = net.createServer();
-  await new Promise((resolve, reject) => {
-    listener.once('error', reject);
-    listener.listen(0, '127.0.0.1', resolve);
-  });
-  const { port: availablePort } = listener.address();
-  await new Promise((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
-  return availablePort;
+  await new Promise((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve); });
+  const { port: p } = listener.address();
+  await new Promise((resolve, reject) => listener.close((e) => e ? reject(e) : resolve()));
+  return p;
 }
 
 async function request(pathname, { method = 'GET', body } = {}) {
-  const response = await fetch(`${baseUrl}${pathname}`, {
+  const res = await fetch(`${baseUrl}${pathname}`, {
     method,
     headers: body ? { 'Content-Type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
-  return { status: response.status, body: await response.json() };
+  return { status: res.status, body: await res.json() };
 }
 
-async function register(email, phone, password = 'a-test-password', confirmPassword = password) {
+async function register(email, phone, password = STRONG_PW, confirmPassword = password, role = 'tenant') {
   return request('/api/auth/register', {
     method: 'POST',
-    body: {
-      name: 'Verification Test User',
-      email,
-      phone,
-      password,
-      confirm_password: confirmPassword,
-      role: 'tenant',
-    },
+    body: { name: 'Verification Test User', email, phone, password, confirm_password: confirmPassword, role },
   });
 }
 
 async function sendCode(verificationToken, channel) {
-  return request('/api/auth/verify/send', {
-    method: 'POST',
-    body: { verification_token: verificationToken, channel },
-  });
+  return request('/api/auth/verify/send', { method: 'POST', body: { verification_token: verificationToken, channel } });
 }
 
 async function confirmCode(verificationToken, channel, code) {
-  return request('/api/auth/verify/confirm', {
-    method: 'POST',
-    body: { verification_token: verificationToken, channel, code },
-  });
+  return request('/api/auth/verify/confirm', { method: 'POST', body: { verification_token: verificationToken, channel, code } });
 }
 
 before(async () => {
@@ -68,9 +50,7 @@ before(async () => {
   server = spawn(process.execPath, ['server/index.js'], {
     cwd: root,
     env: {
-      ...process.env,
-      NODE_ENV: 'test',
-      PORT: String(port),
+      ...process.env, NODE_ENV: 'test', PORT: String(port),
       RENTTRUST_SECRET: crypto.randomBytes(32).toString('hex'),
       RENTTRUST_DEV_OTP: 'true',
       RENTTRUST_DATA_DIR: path.join(dataDirectory, 'data'),
@@ -78,110 +58,70 @@ before(async () => {
     },
     stdio: 'ignore',
   });
-
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     if (server.exitCode !== null) throw new Error(`Test server exited with status ${server.exitCode}`);
-    try {
-      const response = await fetch(`${baseUrl}/api/health`);
-      if (response.ok) return;
-    } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    try { const r = await fetch(`${baseUrl}/api/health`); if (r.ok) return; } catch {}
+    await new Promise((r) => setTimeout(r, 150));
   }
   throw new Error('Test server did not become ready.');
 });
 
 after(() => {
-  if (server && server.exitCode === null) {
-    server.kill('SIGTERM');
-  }
+  if (server && server.exitCode === null) server.kill('SIGTERM');
   if (dataDirectory) fs.rmSync(dataDirectory, { recursive: true, force: true });
 });
 
-test('requires email and phone verification before account login', async () => {
-  const invalidPhone = await request('/api/auth/register', {
-    method: 'POST',
-    body: {
-      name: 'Invalid Phone User',
-      email: 'invalid-phone@example.test',
-      phone: '9876543210',
-      password: 'a-test-password',
-      confirm_password: 'a-test-password',
-      role: 'tenant',
-    },
-  });
-  assert.equal(invalidPhone.status, 400);
+test('enforces Indian mobile, strong password, password confirmation, and email/mobile OTP before login', async () => {
+  assert.equal((await register('invalid-phone@example.test', '123456')).status, 400);
+  assert.equal((await register('weak-pw@example.test', '+919876543297', 'simple', 'simple')).status, 400);
+  assert.equal((await register('no-spec@example.test', '+919876543296', 'Password123', 'Password123')).status, 400);
+  assert.equal((await register('mismatch@example.test', '+919876543298', STRONG_PW, 'WrongPass@999')).status, 400);
 
   const missingConfirm = await request('/api/auth/register', {
     method: 'POST',
-    body: {
-      name: 'No Confirm User',
-      email: 'no-confirm@example.test',
-      phone: '+919876543299',
-      password: 'a-test-password',
-      role: 'tenant',
-    },
+    body: { name: 'No Confirm', email: 'no-confirm@example.test', phone: '+919876543299', password: STRONG_PW, role: 'tenant' },
   });
   assert.equal(missingConfirm.status, 400);
 
-  const mismatchedConfirm = await register('mismatch@example.test', '+919876543298', 'a-test-password', 'different-password');
-  assert.equal(mismatchedConfirm.status, 400);
-
-  const limitedUser = await register('limited@example.test', '+919876543210');
-  assert.equal(limitedUser.status, 201);
-  assert.equal(limitedUser.body.verification_required, true);
-
-  const limitedCode = await sendCode(limitedUser.body.verification_token, 'email');
+  // Rate limits & lockout
+  const limited = await register('limited@example.test', '+919876543210');
+  assert.equal(limited.status, 201);
+  const limitedCode = await sendCode(limited.body.verification_token, 'email');
   assert.equal(limitedCode.status, 200);
   assert.match(limitedCode.body.development_code, /^\d{6}$/);
-  assert.equal((await sendCode(limitedUser.body.verification_token, 'email')).status, 429);
+  assert.equal((await sendCode(limited.body.verification_token, 'email')).status, 429);
 
-  const wrongCode = limitedCode.body.development_code === '000000' ? '000001' : '000000';
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    assert.equal(
-      (await confirmCode(limitedUser.body.verification_token, 'email', wrongCode)).status,
-      400
-    );
+  const wrong = limitedCode.body.development_code === '000000' ? '000001' : '000000';
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal((await confirmCode(limited.body.verification_token, 'email', wrong)).status, 400);
   }
-  assert.equal((await confirmCode(limitedUser.body.verification_token, 'email', wrongCode)).status, 429);
+  assert.equal((await confirmCode(limited.body.verification_token, 'email', wrong)).status, 429);
 
+  // Duplicate email & mobile rejected
+  assert.equal((await register('limited@example.test', '+919876543219')).status, 409);
+  assert.equal((await register('unique@example.test', '+919876543210')).status, 409);
+
+  // Full registration + email & phone OTP + email AND mobile login
   const user = await register('verified@example.test', '+919876543211');
   assert.equal(user.status, 201);
-  const blockedLogin = await request('/api/auth/login', {
+  const blocked = await request('/api/auth/login', {
     method: 'POST',
-    body: { email: 'verified@example.test', password: 'a-test-password' },
+    body: { identifier: 'verified@example.test', password: STRONG_PW, expected_role: 'tenant' },
   });
-  assert.equal(blockedLogin.status, 403);
-  assert.equal(blockedLogin.body.verification_required, true);
-  assert.ok(blockedLogin.body.verification_token);
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.body.verification_required, true);
 
-  const verificationToken = blockedLogin.body.verification_token;
-  const emailCode = await sendCode(verificationToken, 'email');
-  const phoneCode = await sendCode(verificationToken, 'phone');
-  assert.match(emailCode.body.development_code, /^\d{6}$/);
-  assert.match(phoneCode.body.development_code, /^\d{6}$/);
+  const vt = blocked.body.verification_token;
+  const ec = await sendCode(vt, 'email');
+  const pc = await sendCode(vt, 'phone');
+  assert.equal((await confirmCode(vt, 'email', ec.body.development_code)).body.complete, false);
+  const done = await confirmCode(vt, 'phone', pc.body.development_code);
+  assert.equal(done.status, 200);
+  assert.equal(done.body.complete, true);
 
-  const firstContact = await confirmCode(
-    verificationToken,
-    'email',
-    emailCode.body.development_code
-  );
-  assert.equal(firstContact.status, 200);
-  assert.equal(firstContact.body.complete, false);
-
-  const secondContact = await confirmCode(
-    verificationToken,
-    'phone',
-    phoneCode.body.development_code
-  );
-  assert.equal(secondContact.status, 200);
-  assert.equal(secondContact.body.complete, true);
-  assert.equal(secondContact.body.user.email_verified, true);
-  assert.equal(secondContact.body.user.phone_verified, true);
-
-  const successfulLogin = await request('/api/auth/login', {
-    method: 'POST',
-    body: { email: 'verified@example.test', password: 'a-test-password' },
-  });
-  assert.equal(successfulLogin.status, 200);
+  // Login by email AND by verified mobile number
+  assert.equal((await request('/api/auth/login', { method: 'POST', body: { identifier: 'verified@example.test', password: STRONG_PW, expected_role: 'tenant' } })).status, 200);
+  assert.equal((await request('/api/auth/login', { method: 'POST', body: { identifier: '9876543211', password: STRONG_PW, expected_role: 'tenant' } })).status, 200);
+  assert.equal((await request('/api/auth/login', { method: 'POST', body: { identifier: '+91 98765 43211', password: STRONG_PW, expected_role: 'tenant' } })).status, 200);
 });

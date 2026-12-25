@@ -1,0 +1,1067 @@
+/* RentTrust Role Dashboards (Tenant 11-Section Sidebar, Owner 12-Section Sidebar, Admin Portal) */
+function renderSidebarAvatar(user) {
+  if (user.profile_photo_url) {
+    return `<span class="dash-sidebar-avatar"><img src="${esc(user.profile_photo_url)}" alt="${esc(user.name)}" /></span>`;
+  }
+  return `<span class="dash-sidebar-avatar">${esc((user.name || 'U').charAt(0).toUpperCase())}</span>`;
+}
+
+function renderPasswordRulesHtml(prefix) {
+  return `
+    <div class="pw-rules" id="${prefix}-rules">
+      <span class="pw-rule" data-rule="len">○ 8+ characters</span>
+      <span class="pw-rule" data-rule="upper">○ Uppercase (A–Z)</span>
+      <span class="pw-rule" data-rule="lower">○ Lowercase (a–z)</span>
+      <span class="pw-rule" data-rule="num">○ Number (0–9)</span>
+      <span class="pw-rule" data-rule="spec">○ Special char (!@#$)</span>
+    </div>`;
+}
+
+function renderNotificationsPanel(notifications, unreadCount) {
+  return `
+    <div class="panel-card" style="padding:0;overflow:hidden;">
+      <div style="padding:18px 22px;border-bottom:1px solid var(--line-200);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div>
+          <h2 style="margin:0;font-size:1.15rem;">Notifications (${unreadCount} unread)</h2>
+          <p class="form-hint" style="margin:2px 0 0;">Verification, booking, review, payment, and system alerts.</p>
+        </div>
+        ${unreadCount > 0 ? `<button type="button" class="btn btn-outline btn-sm" onclick="App.markAllNotificationsRead()">Mark all read</button>` : ''}
+      </div>
+      ${notifications.length > 0
+        ? notifications.map((n) => `
+          <div class="notif-item ${n.is_read ? '' : 'unread'}">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px;">
+                <span class="badge badge-neutral" style="font-size:0.68rem;">${capFirst(n.type)}</span>
+                <strong>${esc(n.title)}</strong>
+                ${n.is_read ? '' : '<span class="badge badge-crimson" style="font-size:0.65rem;">New</span>'}
+              </div>
+              <div style="font-size:0.86rem;color:var(--ink-600);">${esc(n.message)}</div>
+              <div class="form-hint" style="margin-top:4px;">${new Date(n.created_at).toLocaleString('en-IN')}</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              ${n.link ? `<a href="${esc(n.link)}" class="btn btn-outline btn-sm">Open</a>` : ''}
+              ${n.is_read ? '' : `<button type="button" class="btn btn-ghost btn-sm" onclick="App.markNotificationRead(${n.id})">Mark read</button>`}
+            </div>
+          </div>`).join('')
+        : `<div class="empty-state" style="border:none;border-radius:0;">You're all caught up — no notifications yet.</div>`}
+    </div>`;
+}
+
+function renderPlansPanel(plans, currentPlan, role) {
+  return `
+    <div class="panel-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:18px;">
+        <div>
+          <h2 style="margin:0;font-size:1.2rem;">${role === 'owner' ? 'Standard & Premium Plans' : 'RentTrust Premium'}</h2>
+          <p class="form-hint" style="margin:2px 0 0;">Current active plan: <strong style="color:var(--crimson-600);text-transform:uppercase;">${esc(currentPlan)}</strong>. Upgrades here record a sandbox demo transaction receipt.</p>
+        </div>
+        <span class="badge ${currentPlan === 'premium' ? 'badge-verified' : 'badge-neutral'}">${capFirst(currentPlan)} Active</span>
+      </div>
+      <div class="plans-grid">
+        ${plans.map((plan) => {
+          const isCurrent = currentPlan === plan.id;
+          return `
+            <div class="plan-card ${plan.id === 'premium' ? 'featured' : ''}">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <h3 style="margin:0;font-family:var(--font-display);">${esc(plan.name)}</h3>
+                ${plan.id === 'premium' ? `<span class="badge badge-crimson">${Icons.crown(12)} Recommended</span>` : ''}
+              </div>
+              <div class="plan-price">${plan.price_inr === 0 ? 'Free' : formatINR(plan.price_inr)} <span style="font-size:0.85rem;font-weight:500;color:var(--ink-500);">/ ${esc(plan.billing_cycle)}</span></div>
+              <ul class="plan-features">
+                ${plan.features.map((f) => `<li>${esc(f)}</li>`).join('')}
+              </ul>
+              <button type="button" class="btn ${isCurrent ? 'btn-outline' : 'btn-primary'} btn-full" style="margin-top:auto;" ${isCurrent ? 'disabled' : ''} onclick="App.upgradePlan('${plan.id}', '${esc(plan.name)}', ${plan.price_inr})">
+                ${isCurrent ? 'Current Plan' : (plan.id === 'premium' ? 'Upgrade to Premium (Demo)' : 'Switch to Standard')}
+              </button>
+            </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+}
+
+function renderPaymentsPanel(records) {
+  return `
+    <div class="panel-card">
+      <h2 style="margin:0 0 6px;font-size:1.15rem;">Payments &amp; Receipts (${records.length})</h2>
+      <p class="form-hint" style="margin:0 0 14px;">Recorded subscription and transaction history.</p>
+      ${records.length > 0 ? `
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Receipt</th><th>Description</th><th>Amount</th><th>Method</th><th>Status</th><th>Date</th><th>Action</th></tr></thead>
+            <tbody>
+              ${records.map((p) => `
+                <tr>
+                  <td><strong>${esc(p.receipt_number || '—')}</strong><div class="form-hint">${esc(p.transaction_ref || '')}</div></td>
+                  <td>${esc(p.description || p.plan_name)}</td>
+                  <td><strong>${formatINR(p.amount_inr)}</strong></td>
+                  <td>${esc(p.payment_method || '—')}</td>
+                  <td><span class="badge ${badgeClassForStatus(p.payment_status)}">${formatStatusLabel(p.payment_status)}</span></td>
+                  <td class="form-hint" style="white-space:nowrap;">${formatDate(p.created_at)}</td>
+                  <td><button type="button" class="btn btn-outline btn-sm" onclick='App.openReceiptModal(${JSON.stringify(p).replace(/'/g, "&#39;")})'>Receipt</button></td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>` : `<p class="section-sub">No payment records yet.</p>`}
+    </div>`;
+}
+
+function renderSettingsFullPanel(user) {
+  const isWhatsApp = window.RENTTRUST_PHONE_CHANNEL === 'whatsapp';
+  const prefs = user.notification_prefs || { verification: true, booking: true, review: true, payment: true, system: true };
+  return `
+    <div style="display:flex;flex-direction:column;gap:22px;">
+      <div class="detail-layout" style="grid-template-columns:1fr 1fr;gap:22px;">
+        <div class="panel-card">
+          <h2 style="margin:0 0 6px;font-size:1.12rem;">Update Profile</h2>
+          <p class="form-hint" style="margin:0 0 14px;">Your account role (<strong>${capFirst(user.role)}</strong>) cannot be changed here.</p>
+          <form id="profile-update-form" style="display:flex;flex-direction:column;gap:11px;">
+            <div class="field">
+              <label for="prof-name">Full Name</label>
+              <input id="prof-name" name="name" class="input" value="${esc(user.name)}" minlength="2" required />
+            </div>
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="prof-occ">Occupation</label>
+                <input id="prof-occ" name="occupation" class="input" value="${esc(user.occupation || '')}" placeholder="Student / Engineer / Owner" />
+              </div>
+              <div class="field">
+                <label for="prof-org">${user.role === 'owner' ? 'Company / Estate' : 'College / Company'}</label>
+                <input id="prof-org" name="organization" class="input" value="${esc(user.organization || '')}" placeholder="e.g., MIT-WPU / Infosys" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="prof-addr">Current Residential Address</label>
+              <input id="prof-addr" name="current_address" class="input" value="${esc(user.current_address || '')}" placeholder="Area, Pune, Maharashtra" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;">Save profile</button>
+          </form>
+
+          <hr style="border:none;border-top:1px solid var(--line-100);margin:18px 0;" />
+          <form id="profile-photo-form" style="display:flex;flex-direction:column;gap:10px;">
+            <label for="prof-photo-input" style="font-size:0.82rem;font-weight:600;color:var(--ink-700);">Profile Photograph</label>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+              ${renderSidebarAvatar(user)}
+              <input id="prof-photo-input" name="photo" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" style="flex:1;min-width:180px;" required />
+              <button type="submit" class="btn btn-outline btn-sm">Upload</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="panel-card">
+          <h2 style="margin:0 0 6px;font-size:1.12rem;">Change Password</h2>
+          <p class="form-hint" style="margin:0 0 14px;">8+ chars with uppercase, lowercase, number, and special character.</p>
+          <form id="change-password-form" style="display:flex;flex-direction:column;gap:11px;">
+            <div class="field">
+              <label for="cp-current">Current Password</label>
+              <div class="password-wrap">
+                <input id="cp-current" name="current_password" type="password" class="input" autocomplete="current-password" required />
+                <button type="button" class="password-toggle" aria-label="Show password" onclick="App.togglePasswordVisibility('cp-current', this)">${Icons.eye(15)}</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="cp-new">New Password</label>
+              <div class="password-wrap">
+                <input id="cp-new" name="new_password" type="password" class="input" minlength="8" autocomplete="new-password" required />
+                <button type="button" class="password-toggle" aria-label="Show password" onclick="App.togglePasswordVisibility('cp-new', this)">${Icons.eye(15)}</button>
+              </div>
+              ${renderPasswordRulesHtml('cp')}
+            </div>
+            <div class="field">
+              <label for="cp-confirm">Confirm New Password</label>
+              <div class="password-wrap">
+                <input id="cp-confirm" name="confirm_password" type="password" class="input" minlength="8" autocomplete="new-password" required />
+                <button type="button" class="password-toggle" aria-label="Show password" onclick="App.togglePasswordVisibility('cp-confirm', this)">${Icons.eye(15)}</button>
+              </div>
+              <div id="cp-match-status" class="pw-match-status"></div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;">Update password</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <h2 style="margin:0 0 6px;font-size:1.12rem;">Change Verified Email or Mobile Number</h2>
+        <p class="form-hint" style="margin:0 0 14px;">Changes remain inactive until verified by a 6-digit OTP sent to the new contact.</p>
+        <div class="form-grid-2">
+          <form class="contact-change-form" data-channel="email" style="display:flex;flex-direction:column;gap:10px;padding:14px;background:var(--surface-50);border:1px solid var(--line-200);border-radius:var(--radius-md);">
+            <div style="font-size:0.84rem;"><strong>Current Email:</strong> ${esc(user.email)}</div>
+            <div class="field">
+              <label>New Email Address</label>
+              <input name="value" type="email" class="input" placeholder="new.email@example.com" required />
+            </div>
+            <button type="submit" class="btn btn-outline btn-sm" style="align-self:flex-start;">Send email OTP</button>
+            <div class="form-hint cc-status" data-cc-status="email"></div>
+            <div class="cc-confirm-wrap hidden" data-cc-confirm="email" style="display:flex;gap:8px;">
+              <input class="input" maxlength="6" placeholder="6-digit OTP" data-cc-code="email" />
+              <button type="button" class="btn btn-primary btn-sm" onclick="App.confirmContactChange('email')">Confirm</button>
+            </div>
+          </form>
+
+          <form class="contact-change-form" data-channel="phone" style="display:flex;flex-direction:column;gap:10px;padding:14px;background:var(--surface-50);border:1px solid var(--line-200);border-radius:var(--radius-md);">
+            <div style="font-size:0.84rem;"><strong>Current Mobile:</strong> ${esc(user.phone)}</div>
+            <div class="field">
+              <label>New Mobile Number (India)</label>
+              <input name="value" type="tel" class="input" placeholder="+919876543210" required />
+            </div>
+            <button type="submit" class="btn btn-outline btn-sm" style="align-self:flex-start;">Send ${isWhatsApp ? 'WhatsApp' : 'SMS'} OTP</button>
+            <div class="form-hint cc-status" data-cc-status="phone"></div>
+            <div class="cc-confirm-wrap hidden" data-cc-confirm="phone" style="display:flex;gap:8px;">
+              <input class="input" maxlength="6" placeholder="6-digit OTP" data-cc-code="phone" />
+              <button type="button" class="btn btn-primary btn-sm" onclick="App.confirmContactChange('phone')">Confirm</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <h2 style="margin:0 0 6px;font-size:1.12rem;">Notification Preferences</h2>
+        <p class="form-hint" style="margin:0 0 14px;">Choose which RentTrust alerts you want to receive.</p>
+        <form id="notif-prefs-form" style="display:flex;flex-direction:column;gap:10px;max-width:440px;">
+          ${[
+            ['verification', 'Verification & KYC updates'],
+            ['booking', 'Booking request & confirmation alerts'],
+            ['review', 'Review & moderation updates'],
+            ['payment', 'Subscription & payment receipts'],
+            ['system', 'Security & system announcements'],
+          ].map(([key, label]) => `
+            <label style="display:flex;align-items:center;gap:10px;font-size:0.9rem;cursor:pointer;">
+              <input type="checkbox" name="${key}" ${prefs[key] !== false ? 'checked' : ''} /> ${label}
+            </label>`).join('')}
+          <button type="submit" class="btn btn-outline btn-sm" style="align-self:flex-start;margin-top:4px;">Save preferences</button>
+        </form>
+      </div>
+
+      <div class="panel-card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+        <div>
+          <h2 style="margin:0 0 4px;font-size:1.05rem;">Account Security</h2>
+          <p class="form-hint" style="margin:0;">End your authenticated session safely on this device.</p>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" onclick="App.logout()">${Icons.logOut(14)} Log out</button>
+      </div>
+
+      ${renderAccountDeletionPanel(user)}
+    </div>`;
+}
+
+function renderKycLinks(v) {
+  const links = [];
+  links.push(`<a href="/api/verifications/${v.id}/file/primary" target="_blank" class="btn btn-outline btn-sm">ID / Primary</a>`);
+  if (v.has_profile_photo) links.push(`<a href="/api/verifications/${v.id}/file/profile_photo" target="_blank" class="btn btn-outline btn-sm">Photo</a>`);
+  if (v.has_selfie) links.push(`<a href="/api/verifications/${v.id}/file/selfie" target="_blank" class="btn btn-outline btn-sm">Selfie</a>`);
+  if (v.has_address_proof) links.push(`<a href="/api/verifications/${v.id}/file/address_proof" target="_blank" class="btn btn-outline btn-sm">Address</a>`);
+  if (v.has_ownership_doc) links.push(`<a href="/api/verifications/${v.id}/file/ownership" target="_blank" class="btn btn-outline btn-sm">Ownership</a>`);
+  if (v.has_authorization_doc) links.push(`<a href="/api/verifications/${v.id}/file/authorization" target="_blank" class="btn btn-outline btn-sm">Authorization</a>`);
+  return `<div class="kyc-doc-links">${links.join('')}</div>`;
+}
+
+function renderVerificationStatusCallout(user) {
+  const s = user.verification_status;
+  if (s === 'verified') {
+    return `<div class="callout callout-mint">${Icons.shieldCheck(18)}<div><strong>Identity Verified</strong> ${user.verified_at ? `(${formatDate(user.verified_at)})` : ''} — ${esc(user.verification_note || 'Approved by RentTrust Administration.')}</div></div>`;
+  }
+  if (s === 'pending_review') {
+    return `<div class="callout callout-amber">${Icons.lock(18)}<div><strong>Pending Review</strong> — Your submitted documents are in the Admin verification queue. ${esc(user.verification_note || '')}</div></div>`;
+  }
+  if (s === 'rejected') {
+    return `<div class="callout callout-crimson">${Icons.lock(18)}<div><strong>Verification Rejected</strong> — Reason: <strong>${esc(user.rejection_reason || user.verification_note || 'Please upload corrected documents.')}</strong> You can resubmit below.</div></div>`;
+  }
+  if (s === 'action_required') {
+    return `<div class="callout callout-amber">${Icons.upload(18)}<div><strong>Action Required</strong> — ${esc(user.verification_note || 'Admin requested additional supporting documents.')} Please resubmit below.</div></div>`;
+  }
+  return `<div class="callout callout-crimson">${Icons.upload(18)}<div><strong>Not Verified</strong> — Complete your identity verification below to unlock verified trust features.</div></div>`;
+}
+
+// ============================================================
+// TENANT DASHBOARD (11-Section Sidebar)
+// ============================================================
+Pages.dashboard = async function (section = 'verification') {
+  if (!App.user) {
+    return `
+      <section class="section"><div class="container"><div class="empty-state">
+        <h2 style="margin:0 0 8px;color:var(--ink-950);">Tenant Login Required</h2>
+        <p style="margin:0 0 18px;">Sign in through Tenant Login to access bookings, verification, tenancy proof, reviews, and favourites.</p>
+        <button type="button" class="btn btn-primary" onclick="App.openAuthModal('login', 'tenant')">Tenant Login</button>
+      </div></div></section>`;
+  }
+  if (App.user.role !== 'tenant') {
+    return `
+      <section class="section"><div class="container"><div class="empty-state">
+        <h2 style="margin:0 0 8px;color:var(--ink-950);">Tenant-Only Dashboard</h2>
+        <p style="margin:0 0 18px;">You are signed in as <strong>${capFirst(App.user.role)}</strong>. Please open your own portal instead.</p>
+        <a href="${App.user.role === 'owner' ? '#/owner' : '#/admin'}" class="btn btn-primary">Go to ${App.user.role === 'owner' ? 'Owner Portal' : 'Admin Portal'}</a>
+      </div></div></section>`;
+  }
+
+  const data = await API.get('/api/tenant/dashboard');
+  App.user = data.user;
+  const u = data.user;
+  const active = section || 'bookings';
+  const unread = data.unread_notifications || 0;
+
+  const navItems = [
+    ['find-home', 'Find Home', Icons.home(15), '#/browse', 0],
+    ['bookings', 'My Bookings', Icons.calendar(15), '#/dashboard/bookings', 0],
+    ['notifications', 'Notifications', Icons.bell(15), '#/dashboard/notifications', unread],
+    ['tenancy-proof', 'Tenancy Proof', Icons.fileCheck(15), '#/dashboard/tenancy-proof', 0],
+    ['reviews', 'Reviews & Ratings', Icons.star(14), '#/dashboard/reviews', 0],
+    ['favourites', 'Favourites', Icons.heart(false, 15), '#/dashboard/favourites', 0],
+    ['premium', 'Premium', Icons.crown(15), '#/dashboard/premium', 0],
+    ['payments', 'Payments', Icons.creditCard(15), '#/dashboard/payments', 0],
+    ['verification', 'My Profile & Verification', Icons.shieldCheck(15), '#/dashboard/verification', 0],
+    ['settings', 'Settings', Icons.settings(15), '#/dashboard/settings', 0],
+  ];
+
+  let bodyHtml = '';
+  if (active === 'bookings') {
+    const reqs = data.bookings || [];
+    bodyHtml = `
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-label">Total Bookings</div><div class="stat-value">${reqs.length}</div></div>
+        <div class="stat-card"><div class="stat-label">Confirmed</div><div class="stat-value">${reqs.filter((r) => r.status === 'approved').length}</div></div>
+        <div class="stat-card"><div class="stat-label">Pending</div><div class="stat-value">${reqs.filter((r) => r.status === 'pending').length}</div></div>
+        <div class="stat-card"><div class="stat-label">Saved Homes</div><div class="stat-value">${data.saved_properties.length}</div></div>
+      </div>
+      <div class="panel-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+          <h2 style="margin:0;font-size:1.15rem;">My Bookings &amp; History (${reqs.length})</h2>
+          <a href="#/browse" class="btn btn-primary btn-sm">Find Home</a>
+        </div>
+        ${reqs.length > 0 ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Property</th><th>Type &amp; Move-in</th><th>Status</th><th>Owner Contact</th><th>Action</th></tr></thead>
+            <tbody>${reqs.map((r) => `
+              <tr>
+                <td><a href="#/property/${r.property_id}" style="font-weight:700;">${esc(r.property_title)}</a><div class="form-hint">${esc(r.locality)} · ${esc(r.property_type)} · ${formatINR(r.rent_monthly)}/mo</div></td>
+                <td>${capFirst(r.request_type)}<div class="form-hint">${esc(r.move_in_date || 'Flexible')} · ${r.duration_months} mo</div></td>
+                <td><span class="badge ${badgeClassForStatus(r.status)}">${formatStatusLabel(r.status)}</span>${r.owner_note ? `<div class="form-hint">${esc(r.owner_note)}</div>` : ''}</td>
+                <td>${r.owner_contact.unlocked ? `<strong>${esc(r.owner_name)}</strong><div class="form-hint">${esc(r.owner_contact.phone)}</div>` : `<span class="form-hint">${Icons.lock(12)} On approval</span>`}</td>
+                <td>
+                  ${r.status === 'pending'
+                    ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.cancelRequest(${r.id})">Cancel</button>`
+                    : r.status === 'approved' && !r.review_id
+                      ? `<a href="#/dashboard/reviews" class="btn btn-mint btn-sm">Write review</a>`
+                      : `<a href="#/property/${r.property_id}" class="btn btn-outline btn-sm">Open</a>`}
+                </td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : `<div class="empty-state">No bookings yet. <a href="#/browse" style="color:var(--crimson-600);font-weight:700;">Browse homes in Pune</a>.</div>`}
+      </div>`;
+  } else if (active === 'notifications') {
+    bodyHtml = renderNotificationsPanel(data.notifications || [], unread);
+  } else if (active === 'tenancy-proof') {
+    const proofs = data.tenancy_proofs || [];
+    const propChoices = data.bookings.filter((b) => b.status === 'approved');
+    bodyHtml = `
+      <div class="panel-card">
+        <h2 style="margin:0 0 6px;font-size:1.15rem;">Submit Tenancy Proof</h2>
+        <p class="form-hint" style="margin:0 0 14px;">Upload your rental agreement, rent receipt, or move-in letter. Once verified by Admin, review access is enabled.</p>
+        <form id="tenancy-proof-form" style="display:flex;flex-direction:column;gap:12px;max-width:600px;">
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="tp-prop">Property</label>
+              <select id="tp-prop" name="property_id" class="select" required>
+                ${propChoices.length > 0
+                  ? propChoices.map((b) => `<option value="${b.property_id}" data-booking-id="${b.id}">${esc(b.property_title)} (${esc(b.locality)})</option>`).join('')
+                  : `<option value="">No approved bookings yet</option>`}
+              </select>
+            </div>
+            <div class="field">
+              <label for="tp-type">Proof Type</label>
+              <select id="tp-type" name="proof_type" class="select">
+                <option value="rental_agreement">Rental / Leave &amp; License Agreement</option>
+                <option value="rent_receipt">Rent Receipt</option>
+                <option value="utility_bill">Utility Bill</option>
+                <option value="move_in_letter">Move-in Confirmation Letter</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="tp-file">Document File (JPG, PNG, WebP, PDF, TXT · max 5 MB)</label>
+            <input id="tp-file" name="proof_doc" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.txt" class="input" required />
+          </div>
+          <div class="field">
+            <label for="tp-notes">Notes (optional)</label>
+            <input id="tp-notes" name="notes" class="input" placeholder="e.g., Agreement registered on 1 Jan 2027" />
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;" ${propChoices.length === 0 ? 'disabled' : ''}>${Icons.upload(15)} Submit Tenancy Proof</button>
+        </form>
+      </div>
+      <div class="panel-card">
+        <h2 style="margin:0 0 12px;font-size:1.12rem;">Submitted Proofs (${proofs.length})</h2>
+        ${proofs.length > 0 ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Property</th><th>Type &amp; File</th><th>Status</th><th>Remarks</th><th>Action</th></tr></thead>
+            <tbody>${proofs.map((tp) => `
+              <tr>
+                <td><strong>${esc(tp.property_title)}</strong><div class="form-hint">${esc(tp.locality)}</div></td>
+                <td>${esc(formatStatusLabel(tp.proof_type))}<div class="form-hint">${esc(tp.original_filename)}</div></td>
+                <td><span class="badge ${badgeClassForStatus(tp.status)}">${formatStatusLabel(tp.status)}</span></td>
+                <td>${esc(tp.rejection_reason || tp.admin_remarks || '—')}</td>
+                <td><a href="/api/tenancy-proofs/${tp.id}/file" target="_blank" class="btn btn-outline btn-sm">View</a></td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : `<p class="section-sub">No tenancy proofs uploaded yet.</p>`}
+      </div>`;
+  } else if (active === 'reviews') {
+    const eligible = data.eligible_review_properties || [];
+    const reviews = data.reviews || [];
+    bodyHtml = `
+      <div class="panel-card">
+        <h2 style="margin:0 0 6px;font-size:1.15rem;">Submit a Review</h2>
+        <p class="form-hint" style="margin:0 0 14px;">Reviews are enabled only for properties where you have an approved booking or Admin-verified tenancy proof. New reviews undergo Admin moderation before publishing.</p>
+        ${eligible.length > 0 ? `
+          <form id="dash-review-form" style="display:flex;flex-direction:column;gap:11px;max-width:600px;">
+            <div class="form-grid-2">
+              <div class="field">
+                <label>Property</label>
+                <select name="property_id" class="select" required>
+                  ${eligible.map((p) => `<option value="${p.id}">${esc(p.title)} (${esc(p.locality)})</option>`).join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label>Review Target</label>
+                <select name="target_type" class="select">
+                  <option value="property">Property Review</option>
+                  <option value="owner">Owner Review</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div class="field">
+                <label>Property / Primary Rating</label>
+                <select name="rating" class="select">
+                  <option value="5">5 ★ — Excellent</option>
+                  <option value="4">4 ★ — Good</option>
+                  <option value="3">3 ★ — Average</option>
+                  <option value="2">2 ★ — Poor</option>
+                  <option value="1">1 ★ — Very Poor</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Owner Rating <span class="form-hint">(optional)</span></label>
+                <select name="owner_rating" class="select">
+                  <option value="">Skip separate owner rating</option>
+                  <option value="5">5 ★ — Excellent</option>
+                  <option value="4">4 ★ — Good</option>
+                  <option value="3">3 ★ — Average</option>
+                  <option value="2">2 ★ — Poor</option>
+                  <option value="1">1 ★ — Very Poor</option>
+                </select>
+              </div>
+            </div>
+            <div class="field"><label>Headline</label><input name="title" class="input" placeholder="e.g., Honest owner and accurate photos" required /></div>
+            <div class="field"><label>Property / Stay Comment</label><textarea name="comment" class="textarea" placeholder="Share your experience..." required></textarea></div>
+            <div class="field"><label>Owner Review <span class="form-hint">(optional)</span></label><input name="owner_review" class="input" placeholder="e.g., Quick handover and transparent rules" /></div>
+            <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;">Submit for Moderation</button>
+          </form>` : `<div class="callout callout-amber">${Icons.lock(16)}<span>You don't have any eligible stays yet. Get a booking approved or tenancy proof verified to unlock reviews.</span></div>`}
+      </div>
+      <div class="panel-card">
+        <h2 style="margin:0 0 12px;font-size:1.12rem;">My Reviews &amp; Ratings (${reviews.length})</h2>
+        ${reviews.length > 0 ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Property</th><th>Target</th><th>Rating</th><th>Review</th><th>Moderation</th><th>Action</th></tr></thead>
+            <tbody>${reviews.map((rv) => `
+              <tr>
+                <td><a href="#/property/${rv.property_id}" style="font-weight:700;">${esc(rv.property_title)}</a></td>
+                <td>${capFirst(rv.target_type || 'property')}</td>
+                <td style="color:#eab308;white-space:nowrap;">${'★'.repeat(rv.rating)}${'☆'.repeat(5 - rv.rating)}${rv.owner_rating ? `<div class="form-hint">Owner: ${rv.owner_rating}★</div>` : ''}</td>
+                <td><strong>${esc(rv.title)}</strong><div class="form-hint">${esc(rv.comment)}</div>${rv.owner_review ? `<div class="form-hint"><strong>Owner:</strong> ${esc(rv.owner_review)}</div>` : ''}</td>
+                <td><span class="badge ${badgeClassForStatus(rv.moderation_status)}">${formatStatusLabel(rv.moderation_status)}</span>${rv.admin_note ? `<div class="form-hint">${esc(rv.admin_note)}</div>` : ''}</td>
+                <td><button type="button" class="btn btn-danger btn-sm" onclick="App.deleteReview(${rv.id})">Delete</button></td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : `<p class="section-sub">No reviews submitted yet.</p>`}
+      </div>`;
+  } else if (active === 'favourites') {
+    const saved = data.saved_properties || [];
+    bodyHtml = `
+      <div class="panel-card">
+        <h2 style="margin:0 0 14px;font-size:1.15rem;">Favourites (${saved.length})</h2>
+        ${saved.length > 0
+          ? `<div class="listings-grid">${saved.map(renderPropertyCard).join('')}</div>`
+          : `<div class="empty-state">Click the heart icon on any property to save it here. <a href="#/browse" style="color:var(--crimson-600);font-weight:700;">Browse homes</a></div>`}
+      </div>`;
+  } else if (active === 'premium') {
+    bodyHtml = renderPlansPanel(data.plans || [], u.subscription_plan || 'standard', 'tenant');
+  } else if (active === 'payments') {
+    bodyHtml = renderPaymentsPanel(data.payments || []);
+  } else if (active === 'settings') {
+    bodyHtml = renderSettingsFullPanel(u);
+  } else {
+    // Default: My Profile & Verification
+    const docs = data.verifications || [];
+    bodyHtml = `
+      ${renderVerificationStatusCallout(u)}
+      <div class="panel-card">
+        <h2 style="margin:0 0 6px;font-size:1.15rem;">Tenant Identity &amp; Address Verification</h2>
+        <p class="form-hint" style="margin:0 0 14px;">All files are stored privately and visible ONLY to you and authorised administrators. Full Aadhaar numbers are never stored or displayed publicly — enter a masked number or only the last 4 digits.</p>
+        <form id="doc-upload-form" style="display:flex;flex-direction:column;gap:12px;">
+          <input type="hidden" name="verification_kind" value="identity" />
+          <div class="form-grid-3">
+            <div class="field"><label>Full Legal Name</label><input name="legal_name" class="input" value="${esc(u.name)}" required /></div>
+            <div class="field"><label>Registered Email</label><input class="input" value="${esc(u.email)}" disabled /></div>
+            <div class="field"><label>Verified Mobile</label><input class="input" value="${esc(u.phone)}" disabled /></div>
+          </div>
+          <div class="form-grid-3">
+            <div class="field"><label>Occupation</label><input name="occupation" class="input" value="${esc(u.occupation || '')}" placeholder="Student / Software Engineer" required /></div>
+            <div class="field"><label>College / Company Name</label><input name="organization" class="input" value="${esc(u.organization || '')}" placeholder="e.g., MIT-WPU / TCS" required /></div>
+            <div class="field"><label>Current Residential Address</label><input name="current_address" class="input" value="${esc(u.current_address || '')}" placeholder="Locality, Pune" required /></div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label>Government ID Type</label>
+              <select name="doc_type" class="select">
+                <option value="aadhaar">Aadhaar Card (Masked)</option>
+                <option value="passport">Passport</option>
+                <option value="driving_licence">Driving Licence</option>
+                <option value="voter_id">Voter ID</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>ID Number (masked &amp; encrypted)</label>
+              <input name="doc_number" class="input" placeholder="Last 4 digits or masked, e.g., XXXX-4821" required />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field"><label>Government ID Document *</label><input name="gov_id_doc" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.txt" class="input" required /></div>
+            <div class="field"><label>Address Proof (where required)</label><input name="address_proof_doc" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.txt" class="input" /></div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field"><label>Profile Photograph</label><input name="profile_photo" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" /></div>
+            <div class="field"><label>Selfie / Face Photograph</label><input name="selfie_photo" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" /></div>
+          </div>
+          <button type="submit" class="btn btn-primary" style="align-self:flex-start;">${Icons.upload(15)} Submit Verification Request</button>
+        </form>
+      </div>
+      <div class="panel-card">
+        <h2 style="margin:0 0 12px;font-size:1.12rem;">Verification Submissions (${docs.length})</h2>
+        ${docs.length > 0 ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Submitted</th><th>ID Type</th><th>Status</th><th>Admin Remarks / Reason</th><th>Files</th></tr></thead>
+            <tbody>${docs.map((d) => `
+              <tr>
+                <td class="form-hint">${formatDate(d.submitted_at)}${d.reviewed_at ? `<br/>Reviewed: ${formatDate(d.reviewed_at)}` : ''}</td>
+                <td><strong>${esc(formatStatusLabel(d.doc_type))}</strong><div class="form-hint">${esc(d.doc_number_masked)}</div></td>
+                <td><span class="badge ${badgeClassForStatus(d.status)}">${formatStatusLabel(d.status)}</span></td>
+                <td>${esc(d.rejection_reason || d.admin_remarks || '—')}</td>
+                <td>${renderKycLinks(d)}</td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : `<p class="section-sub">No verification submissions yet.</p>`}
+      </div>`;
+  }
+
+  return `
+    <div class="container">
+      <div class="dash-shell">
+        <aside class="dash-sidebar" aria-label="Tenant navigation">
+          <div class="dash-sidebar-head">
+            ${renderSidebarAvatar(u)}
+            <div style="min-width:0;">
+              <div style="font-weight:700;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(u.name)}</div>
+              <span class="badge ${badgeClassForStatus(u.verification_status)}" style="font-size:0.66rem;padding:2px 7px;">${formatStatusLabel(u.verification_status)}</span>
+            </div>
+          </div>
+          ${navItems.map(([key, label, icon, href, badge]) => `
+            <a href="${href}" class="dash-nav-item ${active === key ? 'active' : ''}">
+              ${icon}<span>${label}</span>${badge ? `<span class="dash-nav-badge">${badge}</span>` : ''}
+            </a>`).join('')}
+          <button type="button" class="dash-nav-item danger" onclick="App.logout()">${Icons.logOut(15)}<span>Logout</span></button>
+        </aside>
+        <div class="dash-content">${bodyHtml}</div>
+      </div>
+    </div>`;
+};
+
+// ============================================================
+// OWNER DASHBOARD (12-Section Sidebar — NO Find Home!)
+// ============================================================
+Pages.owner = async function (section = 'dashboard') {
+  if (!App.user) {
+    return `
+      <section class="section"><div class="container"><div class="empty-state">
+        <h2 style="margin:0 0 8px;color:var(--ink-950);">Owner Login Required</h2>
+        <p style="margin:0 0 18px;">Sign in through Owner Login to manage properties, bookings, tenants, and ownership verification.</p>
+        <button type="button" class="btn btn-primary" onclick="App.openAuthModal('login', 'owner')">Owner Login</button>
+      </div></div></section>`;
+  }
+  if (App.user.role !== 'owner') {
+    return `
+      <section class="section"><div class="container"><div class="empty-state">
+        <h2 style="margin:0 0 8px;color:var(--ink-950);">Owner-Only Workspace</h2>
+        <p style="margin:0 0 18px;">You are signed in as <strong>${capFirst(App.user.role)}</strong>. Only Property Owners can access this dashboard.</p>
+        <a href="${App.user.role === 'tenant' ? '#/dashboard' : '#/admin'}" class="btn btn-primary">Go to ${App.user.role === 'tenant' ? 'Tenant Dashboard' : 'Admin Portal'}</a>
+      </div></div></section>`;
+  }
+
+  const data = await API.get('/api/owner/dashboard');
+  App.user = data.user;
+  App.ownerProperties = data.properties || [];
+  const u = data.user;
+  const active = section || 'dashboard';
+  const unread = data.unread_notifications || 0;
+
+  const navItems = [
+    ['dashboard', 'Dashboard', Icons.layers(15), '#/owner/dashboard', 0],
+    ['properties', 'My Properties', Icons.home(15), '#/owner/properties', 0],
+    ['add-property', 'Add Property', Icons.plusCircle(15), '#/owner/add-property', 0],
+    ['bookings', 'Booking Requests', Icons.calendar(15), '#/owner/bookings', data.stats.pending_requests],
+    ['tenants', 'Tenant Management', Icons.usersCheck(15), '#/owner/tenants', 0],
+    ['notifications', 'Notifications', Icons.bell(15), '#/owner/notifications', unread],
+    ['reviews', 'Reviews & Ratings', Icons.star(14), '#/owner/reviews', 0],
+    ['premium', 'Standard & Premium', Icons.crown(15), '#/owner/premium', 0],
+    ['payments', 'Payments', Icons.creditCard(15), '#/owner/payments', 0],
+    ['verification', 'My Profile & Verification', Icons.shieldCheck(15), '#/owner/verification', 0],
+    ['settings', 'Settings', Icons.settings(15), '#/owner/settings', 0],
+  ];
+
+  let bodyHtml = '';
+  if (active === 'properties') {
+    const props = data.properties || [];
+    bodyHtml = `
+      <div class="panel-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
+          <h2 style="margin:0;font-size:1.15rem;">My Properties (${props.length})</h2>
+          <a href="#/owner/add-property" class="btn btn-primary btn-sm">+ Add Property</a>
+        </div>
+        ${props.length > 0 ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Listing</th><th>Rent</th><th>Availability</th><th>Listing Verification</th><th>Actions</th></tr></thead>
+            <tbody>${props.map((p) => `
+              <tr>
+                <td>
+                  <div style="display:flex;align-items:center;gap:12px;">
+                    <img src="${esc(p.image_url)}" alt="${esc(p.title)}" style="width:62px;height:44px;object-fit:cover;border-radius:8px;" />
+                    <div><a href="#/property/${p.id}" style="font-weight:700;">${esc(p.title)}</a><div class="form-hint">${esc(p.locality)} · ${esc(p.property_type)} · ${esc(p.furnishing)}</div></div>
+                  </div>
+                </td>
+                <td><strong>${formatINR(p.rent_monthly)}</strong><div class="form-hint">Deposit ${formatINR(p.deposit)}</div></td>
+                <td><button type="button" class="badge ${badgeClassForStatus(p.availability)}" style="border:none;cursor:pointer;" onclick="App.toggleAvailability(${p.id}, '${p.availability === 'Available' ? 'Unavailable' : 'Available'}')">${esc(p.availability)} ↻</button></td>
+                <td>
+                  <span class="badge ${badgeClassForStatus(p.verification_tier)}">${formatStatusLabel(p.verification_tier)}</span>
+                  ${p.verification_tier === 'sample' ? `<div><button type="button" class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:0.74rem;color:var(--crimson-600);" onclick="App.requestPropVerify(${p.id})">Request verify</button></div>` : ''}
+                </td>
+                <td>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <a href="#/property/${p.id}" class="btn btn-outline btn-sm">View</a>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="App.openEditPropertyModal(${p.id})">${Icons.edit(13)} Edit</button>
+                    <button type="button" class="btn btn-danger btn-sm" onclick="App.deleteProperty(${p.id})">Delete</button>
+                  </div>
+                </td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : `<div class="empty-state">No properties yet. <a href="#/owner/add-property" style="color:var(--crimson-600);font-weight:700;">Add your first listing</a>.</div>`}
+      </div>`;
+  } else if (active === 'add-property') {
+    bodyHtml = `
+      <div class="panel-card">
+        <h2 style="margin:0 0 6px;font-size:1.2rem;">Add a New Pune Property</h2>
+        <p class="form-hint" style="margin:0 0 16px;">Property verification is reviewed separately from your Owner identity verification.</p>
+        <form id="inline-new-prop-form" style="display:flex;flex-direction:column;gap:12px;">
+          <div id="inline-prop-error" class="form-error hidden"></div>
+          <div class="field"><label>Property Title</label><input name="title" class="input" placeholder="e.g., Paud Road Bright 2BHK" required /></div>
+          <div class="form-grid-3">
+            <div class="field"><label>Locality</label><select name="locality" class="select"><option>Kothrud</option><option>Karve Nagar</option><option>Warje</option></select></div>
+            <div class="field"><label>Category</label><select name="category" class="select"><option>Homes</option><option>Rentals</option><option>Rooms</option></select></div>
+            <div class="field"><label>Type</label><select name="property_type" class="select"><option>1RK</option><option>Room</option><option>Shared Room</option><option>PG</option><option>Studio</option><option selected>1BHK</option><option>2BHK</option><option>3BHK</option></select></div>
+          </div>
+          <div class="field"><label>Address / Landmark</label><input name="address" class="input" placeholder="Near Vanaz Metro, Kothrud, Pune" required /></div>
+          <div class="form-grid-3">
+            <div class="field"><label>Monthly Rent (₹)</label><input name="rent_monthly" type="number" min="1000" class="input" required /></div>
+            <div class="field"><label>Deposit (₹)</label><input name="deposit" type="number" min="0" class="input" /></div>
+            <div class="field"><label>Furnishing</label><select name="furnishing" class="select"><option>Unfurnished</option><option selected>Semi-furnished</option><option>Furnished</option></select></div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field"><label>Carpet Area (sq.ft)</label><input name="area_sqft" type="number" min="80" class="input" value="580" /></div>
+            <div class="field"><label>Preferred Tenant</label><input name="preferred_tenant" class="input" value="Family / Working Professionals" /></div>
+          </div>
+          <div class="field"><label>Amenities (comma separated)</label><input name="amenities" class="input" placeholder="Lift, Balcony, Covered Parking, 24x7 Water" /></div>
+          <div class="field"><label>Description</label><textarea name="description" class="textarea" required></textarea></div>
+          <div class="field"><label>Property Photograph (JPG/PNG/WebP)</label><input name="image" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" /></div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;"><input type="checkbox" name="request_verification" value="true" checked /> Submit for RentTrust Property Verification</label>
+          <button type="submit" class="btn btn-primary" style="align-self:flex-start;">Publish Property</button>
+        </form>
+      </div>`;
+  } else if (active === 'bookings') {
+    const reqs = data.incoming_requests || [];
+    bodyHtml = `
+      <div class="panel-card">
+        <h2 style="margin:0 0 6px;font-size:1.15rem;">Booking Requests (${reqs.length})</h2>
+        <p class="form-hint" style="margin:0 0 14px;">Approving a <strong>tenancy</strong> booking automatically marks the property <strong>Unavailable</strong>.</p>
+        ${reqs.length > 0 ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Tenant</th><th>Property</th><th>Details</th><th>Status</th><th>Decision</th></tr></thead>
+            <tbody>${reqs.map((r) => `
+              <tr>
+                <td><strong>${esc(r.tenant_name)}</strong><div><span class="badge ${badgeClassForStatus(r.tenant_verification)}">${formatStatusLabel(r.tenant_verification)}</span></div><div class="form-hint">${esc(r.tenant_occupation || r.tenant_email)}</div></td>
+                <td><a href="#/property/${r.property_id}" style="font-weight:600;">${esc(r.property_title)}</a><div class="form-hint">${esc(r.locality)}</div></td>
+                <td style="max-width:250px;"><strong>${capFirst(r.request_type)}</strong> · ${esc(r.move_in_date || 'Flexible')} (${r.duration_months} mo)<div class="form-hint">${esc(r.message || 'No message')}</div></td>
+                <td><span class="badge ${badgeClassForStatus(r.status)}">${formatStatusLabel(r.status)}</span></td>
+                <td>${r.status === 'pending'
+                  ? `<div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="btn btn-mint btn-sm" onclick="App.decideRequest(${r.id}, 'approved')">Confirm</button><button type="button" class="btn btn-danger btn-sm" onclick="App.decideRequest(${r.id}, 'rejected')">Reject</button></div>`
+                  : `<span class="form-hint">${esc(r.owner_note || 'Decided')}</span>`}</td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : `<p class="section-sub">No booking requests yet.</p>`}
+      </div>`;
+  } else if (active === 'tenants') {
+    const tenants = data.tenants || [];
+    bodyHtml = `
+      <div class="panel-card">
+        <h2 style="margin:0 0 14px;font-size:1.15rem;">Tenant Management (${tenants.length})</h2>
+        ${tenants.length > 0 ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Tenant</th><th>Contact</th><th>Property</th><th>Type</th><th>Identity</th><th>Tenancy Proof</th></tr></thead>
+            <tbody>${tenants.map((t) => `
+              <tr>
+                <td><strong>${esc(t.tenant_name)}</strong><div class="form-hint">${esc(t.tenant_occupation || '')}</div></td>
+                <td><div>${esc(t.tenant_phone)}</div><div class="form-hint">${esc(t.tenant_email)}</div></td>
+                <td><a href="#/property/${t.property_id}" style="font-weight:600;">${esc(t.property_title)}</a></td>
+                <td>${capFirst(t.request_type)}</td>
+                <td><span class="badge ${badgeClassForStatus(t.tenant_verification)}">${formatStatusLabel(t.tenant_verification)}</span></td>
+                <td><span class="badge ${badgeClassForStatus(t.proof_status || 'not_verified')}">${t.proof_status ? formatStatusLabel(t.proof_status) : 'Not Submitted'}</span></td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : `<p class="section-sub">No confirmed tenants yet.</p>`}
+      </div>`;
+  } else if (active === 'notifications') {
+    bodyHtml = renderNotificationsPanel(data.notifications || [], unread);
+  } else if (active === 'reviews') {
+    const reviews = data.reviews || [];
+    bodyHtml = `
+      <div class="panel-card">
+        <h2 style="margin:0 0 14px;font-size:1.15rem;">Reviews &amp; Ratings (${reviews.length})</h2>
+        ${reviews.length > 0 ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Property</th><th>Tenant</th><th>Target</th><th>Rating</th><th>Review</th><th>Status</th></tr></thead>
+            <tbody>${reviews.map((r) => `
+              <tr>
+                <td><a href="#/property/${r.property_id}" style="font-weight:700;">${esc(r.property_title)}</a></td>
+                <td>${esc(r.tenant_name)}</td>
+                <td>${capFirst(r.target_type || 'property')}</td>
+                <td style="color:#eab308;white-space:nowrap;">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}${r.owner_rating ? `<div class="form-hint">Owner: ${r.owner_rating}★</div>` : ''}</td>
+                <td><strong>${esc(r.title)}</strong><div class="form-hint">${esc(r.comment)}</div>${r.owner_review ? `<div class="form-hint"><strong>Owner:</strong> ${esc(r.owner_review)}</div>` : ''}</td>
+                <td><span class="badge ${badgeClassForStatus(r.moderation_status)}">${formatStatusLabel(r.moderation_status)}</span></td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : `<p class="section-sub">No reviews on your properties yet.</p>`}
+      </div>`;
+  } else if (active === 'premium') {
+    bodyHtml = renderPlansPanel(data.plans || [], u.subscription_plan || 'standard', 'owner');
+  } else if (active === 'payments') {
+    bodyHtml = renderPaymentsPanel(data.payments || []);
+  } else if (active === 'settings') {
+    bodyHtml = renderSettingsFullPanel(u);
+  } else if (active === 'verification') {
+    const verifs = data.verifications || [];
+    bodyHtml = `
+      ${renderVerificationStatusCallout(u)}
+      <div class="panel-card">
+        <h2 style="margin:0 0 6px;font-size:1.15rem;">1. Owner Identity Verification</h2>
+        <p class="form-hint" style="margin:0 0 14px;">Verify your personal identity separately from property ownership documents. Masked ID numbers only — never stored raw for Aadhaar.</p>
+        <form id="doc-upload-form" style="display:flex;flex-direction:column;gap:12px;">
+          <input type="hidden" name="verification_kind" value="identity" />
+          <div class="form-grid-3">
+            <div class="field"><label>Full Legal Name</label><input name="legal_name" class="input" value="${esc(u.name)}" required /></div>
+            <div class="field"><label>Government ID Type</label><select name="doc_type" class="select"><option value="aadhaar">Aadhaar Card (Masked)</option><option value="passport">Passport</option><option value="driving_licence">Driving Licence</option><option value="voter_id">Voter ID</option></select></div>
+            <div class="field"><label>ID Number (masked &amp; encrypted)</label><input name="doc_number" class="input" placeholder="Last 4 digits / masked" required /></div>
+          </div>
+          <div class="field"><label>Current Residential Address</label><input name="current_address" class="input" value="${esc(u.current_address || '')}" required /></div>
+          <div class="form-grid-2">
+            <div class="field"><label>Government ID Document *</label><input name="gov_id_doc" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.txt" class="input" required /></div>
+            <div class="field"><label>Address Proof</label><input name="address_proof_doc" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.txt" class="input" /></div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field"><label>Profile Photograph</label><input name="profile_photo" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" /></div>
+            <div class="field"><label>Selfie / Face Photograph</label><input name="selfie_photo" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" /></div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;">Submit Identity Verification</button>
+        </form>
+      </div>
+      <div class="panel-card">
+        <h2 style="margin:0 0 6px;font-size:1.15rem;">2. Property Ownership Proof (Separate)</h2>
+        <p class="form-hint" style="margin:0 0 14px;">Submit ownership proof (Index II / Sale Deed / Tax Receipt) and optional authorization letter if acting on behalf of another person.</p>
+        <form id="ownership-upload-form" style="display:flex;flex-direction:column;gap:12px;">
+          <input type="hidden" name="verification_kind" value="ownership" />
+          <input type="hidden" name="doc_type" value="ownership_proof" />
+          <div class="form-grid-2">
+            <div class="field">
+              <label>Property</label>
+              <select name="property_id" class="select">
+                <option value="">General / Select listing</option>
+                ${(data.properties || []).map((p) => `<option value="${p.id}">${esc(p.title)} (${esc(p.locality)})</option>`).join('')}
+              </select>
+            </div>
+            <div class="field"><label>Property Address *</label><input name="property_address" class="input" placeholder="Full Pune property address" required /></div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field"><label>Ownership Supporting Document *</label><input name="ownership_doc" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.txt" class="input" required /></div>
+            <div class="field"><label>Authorization Document (if acting on behalf of another)</label><input name="authorization_doc" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.txt" class="input" /></div>
+          </div>
+          <button type="submit" class="btn btn-outline btn-sm" style="align-self:flex-start;">Submit Ownership Proof</button>
+        </form>
+      </div>
+      <div class="panel-card">
+        <h2 style="margin:0 0 12px;font-size:1.12rem;">Verification History (${verifs.length})</h2>
+        ${verifs.length > 0 ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Kind</th><th>Document</th><th>Status</th><th>Remarks / Reason</th><th>Files</th></tr></thead>
+            <tbody>${verifs.map((v) => `
+              <tr>
+                <td><span class="badge badge-neutral">${capFirst(v.verification_kind)}</span></td>
+                <td>${esc(formatStatusLabel(v.doc_type))}<div class="form-hint">${esc(v.property_title || v.property_address || v.doc_number_masked)}</div></td>
+                <td><span class="badge ${badgeClassForStatus(v.status)}">${formatStatusLabel(v.status)}</span></td>
+                <td>${esc(v.rejection_reason || v.admin_remarks || '—')}</td>
+                <td>${renderKycLinks(v)}</td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : `<p class="section-sub">No verification submissions yet.</p>`}
+      </div>`;
+  } else {
+    // Default Owner Dashboard overview
+    bodyHtml = `
+      ${renderVerificationStatusCallout(u)}
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-label">Total Listings</div><div class="stat-value">${data.stats.total_listings}</div></div>
+        <div class="stat-card"><div class="stat-label">Verified Listings</div><div class="stat-value">${data.stats.verified_listings}</div></div>
+        <div class="stat-card"><div class="stat-label">Pending Bookings</div><div class="stat-value">${data.stats.pending_requests}</div></div>
+        <div class="stat-card"><div class="stat-label">Confirmed Tenants</div><div class="stat-value">${data.stats.approved_requests}</div></div>
+      </div>
+      <div class="panel-card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+        <div>
+          <h2 style="margin:0 0 4px;font-size:1.15rem;">Owner Quick Actions</h2>
+          <p class="form-hint" style="margin:0;">Manage listings, approve tenants, and keep identity &amp; ownership proofs verified.</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a href="#/owner/add-property" class="btn btn-primary btn-sm">+ Add Property</a>
+          <a href="#/owner/bookings" class="btn btn-outline btn-sm">Review Bookings (${data.stats.pending_requests})</a>
+          <a href="#/owner/verification" class="btn btn-outline btn-sm">Verification</a>
+        </div>
+      </div>`;
+  }
+
+  return `
+    <div class="container">
+      <div class="dash-shell">
+        <aside class="dash-sidebar" aria-label="Owner navigation">
+          <div class="dash-sidebar-head">
+            ${renderSidebarAvatar(u)}
+            <div style="min-width:0;">
+              <div style="font-weight:700;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(u.name)}</div>
+              <span class="badge ${badgeClassForStatus(u.verification_status)}" style="font-size:0.66rem;padding:2px 7px;">Owner · ${formatStatusLabel(u.verification_status)}</span>
+            </div>
+          </div>
+          ${navItems.map(([key, label, icon, href, badge]) => `
+            <a href="${href}" class="dash-nav-item ${active === key ? 'active' : ''}">
+              ${icon}<span>${label}</span>${badge ? `<span class="dash-nav-badge">${badge}</span>` : ''}
+            </a>`).join('')}
+          <button type="button" class="dash-nav-item danger" onclick="App.logout()">${Icons.logOut(15)}<span>Logout</span></button>
+        </aside>
+        <div class="dash-content">${bodyHtml}</div>
+      </div>
+    </div>`;
+};
+
+// ============================================================
+// ADMIN PORTAL (Complete Verification Request Management)
+// ============================================================
+Pages.admin = async function () {
+  if (!App.user || App.user.role !== 'admin') {
+    return `
+      <section class="section"><div class="container"><div class="empty-state">
+        <div style="margin-bottom:12px;color:var(--crimson-600);">${Icons.lock(28)}</div>
+        <h2 style="margin:0 0 8px;color:var(--ink-950);">Authorised Administrators Only</h2>
+        <p style="margin:0 0 18px;">Separate protected login for RentTrust administrators. No public sign-up.</p>
+        <button type="button" class="btn btn-primary" onclick="App.openAdminLoginModal()">${Icons.lock(14)} Admin Login</button>
+      </div></div></section>`;
+  }
+
+  const data = await API.get('/api/admin/overview');
+  const { stats, tenant_verifications: tVerifs, owner_verifications: oVerifs, tenancy_proofs: proofs, properties, bookings, users, reviews, payments, audit_logs: logs } = data;
+  const activeTab = App.adminTab || 'tenant-verifs';
+  const docFilter = App.adminDocFilter || 'all';
+  const propFilter = App.adminPropFilter || 'all';
+
+  const filterList = (list) => (docFilter === 'all' ? list : list.filter((d) => d.status === docFilter));
+  const filteredProps = propFilter === 'all' ? properties : properties.filter((p) => p.verification_tier === propFilter);
+
+  const renderVerifTable = (rows) => `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+      ${['all', 'pending_review', 'verified', 'rejected', 'action_required'].map((s) => `
+        <button type="button" class="filter-pill ${docFilter === s ? 'active' : ''}" onclick="App.setAdminFilter('docs', '${s}')">${s === 'all' ? 'All' : formatStatusLabel(s)}</button>
+      `).join('')}
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Applicant &amp; Profile</th><th>Kind &amp; Document</th><th>Status</th><th>Preview Files</th><th>Admin Decision</th></tr></thead>
+      <tbody>${filterList(rows).length > 0 ? filterList(rows).map((d) => `
+        <tr>
+          <td>
+            <strong>${esc(d.legal_name || d.user_name)}</strong>
+            <div class="form-hint">${esc(d.user_email)} · ${esc(d.user_phone)}</div>
+            <div class="form-hint">${esc(d.occupation || '')}${d.organization ? ` @ ${esc(d.organization)}` : ''}</div>
+            ${d.current_address ? `<div class="form-hint">${esc(d.current_address)}</div>` : ''}
+          </td>
+          <td>
+            <span class="badge badge-neutral" style="margin-bottom:4px;">${capFirst(d.verification_kind)}</span>
+            <div><strong>${esc(formatStatusLabel(d.doc_type))}</strong></div>
+            <div class="form-hint">${esc(d.doc_number_masked || '')}</div>
+            ${d.property_address ? `<div class="form-hint">Prop: ${esc(d.property_address)}</div>` : ''}
+          </td>
+          <td>
+            <span class="badge ${badgeClassForStatus(d.status)}">${formatStatusLabel(d.status)}</span>
+            ${d.rejection_reason ? `<div class="form-hint" style="color:var(--red-700);">Reason: ${esc(d.rejection_reason)}</div>` : ''}
+            ${d.admin_remarks ? `<div class="form-hint">${esc(d.admin_remarks)}</div>` : ''}
+            ${d.reviewer_name ? `<div class="form-hint">By ${esc(d.reviewer_name)} (${formatDate(d.reviewed_at)})</div>` : ''}
+          </td>
+          <td>${renderKycLinks(d)}</td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-mint btn-sm" onclick="App.reviewDoc(${d.id}, 'verified')">Approve Verification</button>
+              <button type="button" class="btn btn-danger btn-sm" onclick="App.reviewDoc(${d.id}, 'rejected')">Reject Verification</button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="App.reviewDoc(${d.id}, 'action_required')">Request Docs</button>
+            </div>
+          </td>
+        </tr>`).join('') : `<tr><td colspan="5" style="text-align:center;color:var(--ink-500);padding:26px;">No verification requests match this filter.</td></tr>`}
+      </tbody>
+    </table></div>`;
+
+  return `
+    <section class="page-header">
+      <div class="container" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;">
+        <div>
+          <p class="eyebrow">Restricted Portal</p>
+          <h1 class="section-heading">RentTrust Administration</h1>
+          <p class="section-sub">Manage Tenant/Owner verifications, ownership proofs, tenancy proofs, property listings, reviews, bookings, and audit logs.</p>
+        </div>
+        <span class="badge badge-crimson" style="padding:7px 14px;">${Icons.lock(13)} Admin: ${esc(App.user.name)}</span>
+      </div>
+    </section>
+
+    <section class="section" style="padding-top:26px;">
+      <div class="container">
+        <div class="stats-grid" style="margin-bottom:24px;">
+          <div class="stat-card"><div class="stat-label">Pending Tenant KYC</div><div class="stat-value" style="color:${stats.pending_tenant_verifications ? 'var(--amber-700)' : 'var(--ink-950)'};">${stats.pending_tenant_verifications}</div></div>
+          <div class="stat-card"><div class="stat-label">Pending Owner Docs</div><div class="stat-value" style="color:${stats.pending_owner_verifications ? 'var(--amber-700)' : 'var(--ink-950)'};">${stats.pending_owner_verifications}</div></div>
+          <div class="stat-card"><div class="stat-label">Pending Properties</div><div class="stat-value">${stats.pending_properties}</div></div>
+          <div class="stat-card"><div class="stat-label">Pending Reviews / Proofs</div><div class="stat-value">${stats.pending_reviews} / ${stats.pending_proofs}</div></div>
+        </div>
+
+        <div class="tabs">
+          <button type="button" class="tab-btn ${activeTab === 'tenant-verifs' ? 'active' : ''}" onclick="App.setAdminTab('tenant-verifs')">Tenant Verifications (${stats.pending_tenant_verifications})</button>
+          <button type="button" class="tab-btn ${activeTab === 'owner-verifs' ? 'active' : ''}" onclick="App.setAdminTab('owner-verifs')">Owner Verifications (${stats.pending_owner_verifications})</button>
+          <button type="button" class="tab-btn ${activeTab === 'proofs' ? 'active' : ''}" onclick="App.setAdminTab('proofs')">Tenancy Proofs (${stats.pending_proofs})</button>
+          <button type="button" class="tab-btn ${activeTab === 'props' ? 'active' : ''}" onclick="App.setAdminTab('props')">Properties (${properties.length})</button>
+          <button type="button" class="tab-btn ${activeTab === 'reviews' ? 'active' : ''}" onclick="App.setAdminTab('reviews')">Reviews (${reviews.length})</button>
+          <button type="button" class="tab-btn ${activeTab === 'bookings' ? 'active' : ''}" onclick="App.setAdminTab('bookings')">Bookings (${bookings.length})</button>
+          <button type="button" class="tab-btn ${activeTab === 'payments' ? 'active' : ''}" onclick="App.setAdminTab('payments')">Payments (${payments.length})</button>
+          <button type="button" class="tab-btn ${activeTab === 'users' ? 'active' : ''}" onclick="App.setAdminTab('users')">Users (${users.length})</button>
+          <button type="button" class="tab-btn ${activeTab === 'audit' ? 'active' : ''}" onclick="App.setAdminTab('audit')">Audit Log (${logs.length})</button>
+        </div>
+
+        ${activeTab === 'tenant-verifs' ? renderVerifTable(tVerifs) : ''}
+        ${activeTab === 'owner-verifs' ? renderVerifTable(oVerifs) : ''}
+
+        ${activeTab === 'proofs' ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Tenant</th><th>Property</th><th>Proof</th><th>Status</th><th>Decision</th></tr></thead>
+            <tbody>${proofs.map((tp) => `
+              <tr>
+                <td><strong>${esc(tp.tenant_name)}</strong><div class="form-hint">${esc(tp.tenant_email)}</div></td>
+                <td><strong>${esc(tp.property_title)}</strong><div class="form-hint">${esc(tp.locality)}</div></td>
+                <td>${esc(formatStatusLabel(tp.proof_type))}<div class="form-hint">${esc(tp.original_filename)}</div><a href="/api/tenancy-proofs/${tp.id}/file" target="_blank" class="btn btn-outline btn-sm" style="margin-top:4px;">Preview</a></td>
+                <td><span class="badge ${badgeClassForStatus(tp.status)}">${formatStatusLabel(tp.status)}</span><div class="form-hint">${esc(tp.rejection_reason || tp.admin_remarks || '')}</div></td>
+                <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-mint btn-sm" onclick="App.reviewTenancyProof(${tp.id}, 'verified')">Verify</button>
+                  <button type="button" class="btn btn-danger btn-sm" onclick="App.reviewTenancyProof(${tp.id}, 'rejected')">Reject</button>
+                  <button type="button" class="btn btn-outline btn-sm" onclick="App.reviewTenancyProof(${tp.id}, 'action_required')">Request Docs</button>
+                </div></td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : ''}
+
+        ${activeTab === 'props' ? `
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+            ${['all', 'pending', 'verified', 'sample', 'rejected'].map((s) => `<button type="button" class="filter-pill ${propFilter === s ? 'active' : ''}" onclick="App.setAdminFilter('props', '${s}')">${capFirst(s)}</button>`).join('')}
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Property</th><th>Owner</th><th>Rent</th><th>Availability</th><th>Tier</th><th>Admin Action</th></tr></thead>
+            <tbody>${filteredProps.map((p) => `
+              <tr>
+                <td><a href="#/property/${p.id}" style="font-weight:700;">${esc(p.title)}</a><div class="form-hint">${esc(p.locality)} · ${esc(p.property_type)}</div></td>
+                <td>${esc(p.owner_name)}<div class="form-hint">${esc(p.owner_email)}</div></td>
+                <td>${formatINR(p.rent_monthly)}</td>
+                <td><span class="badge ${badgeClassForStatus(p.availability)}">${esc(p.availability)}</span></td>
+                <td><span class="badge ${badgeClassForStatus(p.verification_tier)}">${formatStatusLabel(p.verification_tier)}</span></td>
+                <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  ${p.verification_tier !== 'verified' ? `<button type="button" class="btn btn-mint btn-sm" onclick="App.verifyProperty(${p.id}, 'verified')">Approve</button>` : ''}
+                  ${p.verification_tier !== 'sample' ? `<button type="button" class="btn btn-outline btn-sm" onclick="App.verifyProperty(${p.id}, 'sample')">Set Sample</button>` : ''}
+                  ${p.verification_tier !== 'rejected' ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.verifyProperty(${p.id}, 'rejected')">Reject</button>` : ''}
+                </div></td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : ''}
+
+        ${activeTab === 'reviews' ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Property</th><th>Tenant</th><th>Rating</th><th>Review</th><th>Status</th><th>Moderation</th></tr></thead>
+            <tbody>${reviews.map((r) => `
+              <tr>
+                <td><strong>${esc(r.property_title)}</strong></td>
+                <td>${esc(r.tenant_name)}<div class="form-hint">${capFirst(r.target_type || 'property')}</div></td>
+                <td style="color:#eab308;white-space:nowrap;">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}${r.owner_rating ? `<div class="form-hint">Owner: ${r.owner_rating}★</div>` : ''}</td>
+                <td><strong>${esc(r.title)}</strong><div class="form-hint">${esc(r.comment)}</div>${r.owner_review ? `<div class="form-hint"><strong>Owner:</strong> ${esc(r.owner_review)}</div>` : ''}</td>
+                <td><span class="badge ${badgeClassForStatus(r.moderation_status)}">${formatStatusLabel(r.moderation_status)}</span></td>
+                <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  ${r.moderation_status !== 'published' ? `<button type="button" class="btn btn-mint btn-sm" onclick="App.moderateReview(${r.id}, 'published')">Publish</button>` : ''}
+                  ${r.moderation_status !== 'rejected' ? `<button type="button" class="btn btn-outline btn-sm" onclick="App.moderateReview(${r.id}, 'rejected')">Reject</button>` : ''}
+                  <button type="button" class="btn btn-danger btn-sm" onclick="App.deleteReview(${r.id})">Remove</button>
+                </div></td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : ''}
+
+        ${activeTab === 'bookings' ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Property</th><th>Tenant</th><th>Owner</th><th>Type</th><th>Status</th><th>Date</th></tr></thead>
+            <tbody>${bookings.map((b) => `
+              <tr>
+                <td><strong>${esc(b.property_title)}</strong><div class="form-hint">${esc(b.locality)}</div></td>
+                <td>${esc(b.tenant_name)}</td><td>${esc(b.owner_name)}</td>
+                <td>${capFirst(b.request_type)}</td>
+                <td><span class="badge ${badgeClassForStatus(b.status)}">${formatStatusLabel(b.status)}</span></td>
+                <td class="form-hint">${formatDate(b.created_at)}</td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : ''}
+
+        ${activeTab === 'payments' ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>User</th><th>Receipt</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date</th></tr></thead>
+            <tbody>${payments.map((p) => `
+              <tr>
+                <td><strong>${esc(p.user_name)}</strong><div class="form-hint">${esc(p.user_email)} · ${capFirst(p.user_role)}</div></td>
+                <td>${esc(p.receipt_number)}<div class="form-hint">${esc(p.transaction_ref)}</div></td>
+                <td>${capFirst(p.plan_name)}</td>
+                <td><strong>${formatINR(p.amount_inr)}</strong></td>
+                <td><span class="badge ${badgeClassForStatus(p.payment_status)}">${formatStatusLabel(p.payment_status)}</span></td>
+                <td class="form-hint">${formatDate(p.created_at)}</td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : ''}
+
+        ${activeTab === 'users' ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>User</th><th>Role</th><th>Contact Verified</th><th>Identity KYC</th><th>Plan</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>${users.map((u) => `
+              <tr>
+                <td><strong>${esc(u.name)}</strong><div class="form-hint">${esc(u.email)} · ${esc(u.phone)}</div></td>
+                <td><span class="badge badge-neutral">${capFirst(u.role)}</span></td>
+                <td><span class="form-hint">Email: ${u.email_verified ? '✓' : '✗'} · Mobile: ${u.phone_verified ? '✓' : '✗'}</span></td>
+                <td><span class="badge ${badgeClassForStatus(u.verification_status)}">${formatStatusLabel(u.verification_status)}</span></td>
+                <td>${capFirst(u.subscription_plan || 'standard')}</td>
+                <td><span class="badge ${u.is_active ? 'badge-available' : 'badge-unavailable'}">${u.is_active ? 'Active' : 'Disabled'}</span></td>
+                <td>${u.id !== App.user.id ? `<button type="button" class="btn btn-outline btn-sm" onclick="App.toggleUserActive(${u.id}, ${u.is_active ? 'false' : 'true'})">${u.is_active ? 'Deactivate' : 'Activate'}</button>` : '<span class="form-hint">Current admin</span>'}</td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : ''}
+
+        ${activeTab === 'audit' ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
+            <tbody>${logs.map((l) => `
+              <tr>
+                <td class="form-hint" style="white-space:nowrap;">${new Date(l.created_at).toLocaleString('en-IN')}</td>
+                <td>${esc(l.actor_name || 'System')} ${l.actor_role ? `<span class="badge badge-neutral">${esc(l.actor_role)}</span>` : ''}</td>
+                <td><code style="font-size:0.78rem;background:var(--surface-50);padding:2px 6px;border-radius:4px;">${esc(l.action)}</code></td>
+                <td>${esc(l.details)}</td>
+              </tr>`).join('')}</tbody>
+          </table></div>` : ''}
+      </div>
+    </section>`;
+};
