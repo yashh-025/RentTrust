@@ -1,7 +1,8 @@
 /* RentTrust Platform SPA Controller */
 const App = {
   user: null,
-  adminTab: 'docs',
+  unreadNotifications: 0,
+  adminTab: 'tenant-verifs',
   adminDocFilter: 'all',
   adminPropFilter: 'all',
   ownerProperties: [],
@@ -30,8 +31,10 @@ const App = {
     try {
       const res = await API.get('/api/auth/me');
       this.user = res.user || null;
+      this.unreadNotifications = Number(res.unread_notifications || 0);
     } catch {
       this.user = null;
+      this.unreadNotifications = 0;
     }
     this.renderHeader();
     this.renderFooter();
@@ -53,26 +56,47 @@ const App = {
     const { path } = this.parseRoute();
     const header = document.getElementById('site-header');
     const u = this.user;
+    const isOwner = u && u.role === 'owner';
+    const isAdmin = u && u.role === 'admin';
+    const isTenant = u && u.role === 'tenant';
 
-    const dashHref = u
-      ? (u.role === 'admin' ? '#/admin' : u.role === 'owner' ? '#/owner' : '#/dashboard')
-      : '#/dashboard';
-    const dashLabel = u
-      ? (u.role === 'admin' ? 'Admin Panel' : u.role === 'owner' ? 'Owner Portal' : 'Dashboard')
-      : '';
+    const dashHref = isAdmin ? '#/admin' : isOwner ? '#/owner' : '#/dashboard';
+    const dashLabel = isAdmin ? 'Admin Portal' : isOwner ? 'Owner Portal' : 'Tenant Dashboard';
+
+    // Owner does NOT see Tenant-only "Find a home" link!
+    const navLinksHtml = isOwner
+      ? `
+        <a href="#/owner/dashboard" class="nav-link ${path.startsWith('/owner') ? 'active' : ''}">Dashboard</a>
+        <a href="#/owner/properties" class="nav-link">My Properties</a>
+        <a href="#/how-it-works" class="nav-link ${path.startsWith('/how-it-works') ? 'active' : ''}">How it works</a>
+        <a href="#/design-system" class="nav-link ${path.startsWith('/design-system') ? 'active' : ''}">Design system</a>
+      `
+      : isAdmin
+        ? `
+          <a href="#/admin" class="nav-link ${path.startsWith('/admin') ? 'active' : ''}">Admin Portal</a>
+          <a href="#/how-it-works" class="nav-link ${path.startsWith('/how-it-works') ? 'active' : ''}">How it works</a>
+          <a href="#/design-system" class="nav-link ${path.startsWith('/design-system') ? 'active' : ''}">Design system</a>
+        `
+        : `
+          <a href="#/browse" class="nav-link ${path.startsWith('/browse') ? 'active' : ''}">Find a home</a>
+          <a href="#/how-it-works" class="nav-link ${path.startsWith('/how-it-works') ? 'active' : ''}">How it works</a>
+          <a href="#/design-system" class="nav-link ${path.startsWith('/design-system') ? 'active' : ''}">Design system</a>
+        `;
 
     const rightControls = u
       ? `
         <a href="${dashHref}" class="nav-user-chip">
-          <span class="nav-user-avatar">${esc(u.name.charAt(0).toUpperCase())}</span>
+          <span class="nav-user-avatar" style="overflow:hidden;">${u.profile_photo_url ? `<img src="${esc(u.profile_photo_url)}" alt="" style="width:100%;height:100%;object-fit:cover;" />` : esc(u.name.charAt(0).toUpperCase())}</span>
           <span>${esc(u.name.split(' ')[0])} · ${esc(dashLabel)}</span>
+          ${this.unreadNotifications > 0 && !isAdmin ? `<span class="dash-nav-badge" style="min-width:18px;height:18px;font-size:0.65rem;">${this.unreadNotifications}</span>` : ''}
         </a>
         <button type="button" class="btn btn-ghost btn-sm" onclick="App.logout()">Log out</button>
         ${this.demoMode ? '<button type="button" class="btn btn-primary btn-sm" onclick="App.openPrototypeDrawer()">View prototype</button>' : ''}
       `
       : `
-        <button type="button" class="btn btn-ghost btn-sm" onclick="App.openAuthModal('login')">Log in</button>
-        <button type="button" class="btn btn-primary btn-sm" onclick="App.openAuthModal('register')">Create account</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="App.openAuthModal('login', 'tenant')">Tenant Login</button>
+        <button type="button" class="btn btn-outline btn-sm" onclick="App.openAuthModal('login', 'owner')">Owner Login</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="App.openAuthModal('register', 'tenant')">Create account</button>
         ${this.demoMode ? '<button type="button" class="btn btn-primary btn-sm" onclick="App.openPrototypeDrawer()">View prototype</button>' : ''}
       `;
 
@@ -82,35 +106,28 @@ const App = {
           <span class="brand-mark">${Icons.shieldCheck(18)}</span>
           <span>RentTrust</span>
         </a>
-
-        <nav class="nav-links" aria-label="Primary">
-          <a href="#/browse" class="nav-link ${path.startsWith('/browse') ? 'active' : ''}">Find a home</a>
-          <a href="#/how-it-works" class="nav-link ${path.startsWith('/how-it-works') ? 'active' : ''}">How it works</a>
-          <a href="#/design-system" class="nav-link ${path.startsWith('/design-system') ? 'active' : ''}">Design system</a>
-        </nav>
-
-        <div class="header-actions">
-          ${rightControls}
-        </div>
-
+        <nav class="nav-links" aria-label="Primary">${navLinksHtml}</nav>
+        <div class="header-actions">${rightControls}</div>
         <button type="button" class="mobile-menu-btn" aria-label="Toggle menu" onclick="App.toggleMobileMenu()">
           ${Icons.menu(20)}
         </button>
       </div>
       <div class="mobile-drawer ${this.mobileOpen ? 'open' : ''}" id="mobile-drawer">
-        <a href="#/browse" class="nav-link" onclick="App.toggleMobileMenu(false)">Find a home</a>
+        ${isOwner
+          ? `<a href="#/owner/dashboard" class="nav-link" onclick="App.toggleMobileMenu(false)">Owner Dashboard</a>
+             <a href="#/owner/properties" class="nav-link" onclick="App.toggleMobileMenu(false)">My Properties</a>`
+          : isAdmin
+            ? `<a href="#/admin" class="nav-link" onclick="App.toggleMobileMenu(false)">Admin Portal</a>`
+            : `<a href="#/browse" class="nav-link" onclick="App.toggleMobileMenu(false)">Find a home</a>`}
         <a href="#/how-it-works" class="nav-link" onclick="App.toggleMobileMenu(false)">How it works</a>
         <a href="#/design-system" class="nav-link" onclick="App.toggleMobileMenu(false)">Design system</a>
         <hr style="border:none;border-top:1px solid var(--line-200);width:100%;margin:4px 0;" />
         ${u
-          ? `
-            <a href="${dashHref}" class="btn btn-outline btn-full" onclick="App.toggleMobileMenu(false)">${esc(dashLabel)}</a>
-            <button type="button" class="btn btn-ghost btn-full" onclick="App.logout();App.toggleMobileMenu(false)">Log out</button>
-          `
-          : `
-            <button type="button" class="btn btn-outline btn-full" onclick="App.openAuthModal('login');App.toggleMobileMenu(false)">Log in</button>
-            <button type="button" class="btn btn-primary btn-full" onclick="App.openAuthModal('register');App.toggleMobileMenu(false)">Create account</button>
-          `}
+          ? `<a href="${dashHref}" class="btn btn-outline btn-full" onclick="App.toggleMobileMenu(false)">${esc(dashLabel)}</a>
+             <button type="button" class="btn btn-ghost btn-full" onclick="App.logout();App.toggleMobileMenu(false)">Log out</button>`
+          : `<button type="button" class="btn btn-outline btn-full" onclick="App.openAuthModal('login', 'tenant');App.toggleMobileMenu(false)">Tenant Login</button>
+             <button type="button" class="btn btn-outline btn-full" onclick="App.openAuthModal('login', 'owner');App.toggleMobileMenu(false)">Owner Login</button>
+             <button type="button" class="btn btn-primary btn-full" onclick="App.openAuthModal('register', 'tenant');App.toggleMobileMenu(false)">Create account</button>`}
         ${this.demoMode ? '<button type="button" class="btn btn-primary btn-full" onclick="App.openPrototypeDrawer();App.toggleMobileMenu(false)">View prototype</button>' : ''}
       </div>
     `;
@@ -133,7 +150,7 @@ const App = {
               <span>RentTrust</span>
             </a>
             <p class="form-hint" style="max-width:300px;line-height:1.6;">
-              Document-verified rental marketplace for Kothrud, Karve Nagar and Warje, Pune. Built with real approval controls and protected stay reviews.
+              Document-verified rental marketplace for Kothrud, Karve Nagar and Warje, Pune. Built with strict role controls, KYC verification, and protected stay reviews.
             </p>
           </div>
           <div class="footer-col">
@@ -151,8 +168,9 @@ const App = {
           </div>
           <div class="footer-col">
             <h4>Access</h4>
-            <button type="button" onclick="App.openAuthModal('login')">Tenant / Owner Login</button>
-            <button type="button" onclick="App.openAuthModal('register')">Create account</button>
+            <button type="button" onclick="App.openAuthModal('login', 'tenant')">Tenant Login</button>
+            <button type="button" onclick="App.openAuthModal('login', 'owner')">Owner Login</button>
+            <button type="button" onclick="App.openAuthModal('register', 'tenant')">Create account</button>
             <button type="button" onclick="App.openAdminLoginModal()">Admin Login</button>
             ${this.demoMode ? '<button type="button" onclick="App.openPrototypeDrawer()">View prototype roles</button>' : ''}
           </div>
@@ -168,8 +186,15 @@ const App = {
   async render() {
     const main = document.getElementById('app-main');
     const { path, params } = this.parseRoute();
-    this.renderHeader();
 
+    // Support direct login/register hash links
+    if (path === '/login/tenant') { location.hash = '#/'; this.openAuthModal('login', 'tenant'); return; }
+    if (path === '/login/owner') { location.hash = '#/'; this.openAuthModal('login', 'owner'); return; }
+    if (path === '/register/tenant') { location.hash = '#/'; this.openAuthModal('register', 'tenant'); return; }
+    if (path === '/register/owner') { location.hash = '#/'; this.openAuthModal('register', 'owner'); return; }
+    if (path === '/admin-login') { location.hash = '#/'; this.openAdminLoginModal(); return; }
+
+    this.renderHeader();
     main.innerHTML = `<div class="container" style="padding:80px 24px;text-align:center;color:var(--ink-500);">Loading RentTrust…</div>`;
 
     try {
@@ -179,16 +204,17 @@ const App = {
       } else if (path === '/browse') {
         html = await Pages.browse(params);
       } else if (path.startsWith('/property/')) {
-        const id = Number(path.split('/')[2]);
-        html = await Pages.property(id);
+        html = await Pages.property(Number(path.split('/')[2]));
       } else if (path === '/how-it-works') {
         html = await Pages.howItWorks();
       } else if (path === '/design-system') {
         html = await Pages.designSystem();
-      } else if (path === '/dashboard') {
-        html = await Pages.dashboard();
-      } else if (path === '/owner') {
-        html = await Pages.owner();
+      } else if (path.startsWith('/dashboard')) {
+        const sub = path.split('/')[2] || 'bookings';
+        html = await Pages.dashboard(sub);
+      } else if (path.startsWith('/owner')) {
+        const sub = path.split('/')[2] || 'dashboard';
+        html = await Pages.owner(sub);
       } else if (path === '/admin') {
         html = await Pages.admin();
       } else {
@@ -208,6 +234,53 @@ const App = {
           </div>
         </div>`;
     }
+  },
+
+  bindPasswordStrength(pwInput, rulesPrefix, confirmInput, matchEl) {
+    if (!pwInput) return;
+    const update = () => {
+      const val = pwInput.value || '';
+      const checks = {
+        len: val.length >= 8,
+        upper: /[A-Z]/.test(val),
+        lower: /[a-z]/.test(val),
+        num: /[0-9]/.test(val),
+        spec: /[^A-Za-z0-9]/.test(val),
+      };
+      const container = document.getElementById(`${rulesPrefix}-rules`);
+      if (container) {
+        Object.entries(checks).forEach(([key, ok]) => {
+          const el = container.querySelector(`[data-rule="${key}"]`);
+          if (el) {
+            el.classList.toggle('ok', ok);
+            el.textContent = (ok ? '✓ ' : '○ ') + el.textContent.replace(/^[✓○]\s*/, '');
+          }
+        });
+      }
+      if (confirmInput && matchEl) {
+        if (!confirmInput.value) {
+          matchEl.textContent = '';
+          matchEl.className = 'pw-match-status';
+        } else if (pwInput.value === confirmInput.value) {
+          matchEl.textContent = '✓ Passwords match';
+          matchEl.className = 'pw-match-status ok';
+        } else {
+          matchEl.textContent = 'Passwords do not match';
+          matchEl.className = 'pw-match-status mismatch';
+        }
+      }
+    };
+    pwInput.addEventListener('input', update);
+    if (confirmInput) confirmInput.addEventListener('input', update);
+  },
+
+  checkStrengthClient(pw) {
+    if (!pw || pw.length < 8) return 'Password must be at least 8 characters long.';
+    if (!/[A-Z]/.test(pw)) return 'Password must include at least one uppercase letter.';
+    if (!/[a-z]/.test(pw)) return 'Password must include at least one lowercase letter.';
+    if (!/[0-9]/.test(pw)) return 'Password must include at least one number.';
+    if (!/[^A-Za-z0-9]/.test(pw)) return 'Password must include at least one special character.';
+    return '';
   },
 
   bindPageEvents() {
@@ -235,29 +308,17 @@ const App = {
         });
         location.hash = `#/browse${sp.toString() ? `?${sp.toString()}` : ''}`;
       };
-
-      filterForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        applyFilters();
-      });
-
+      filterForm.addEventListener('submit', (e) => { e.preventDefault(); applyFilters(); });
       ['f-sort', 'f-locality', 'f-type', 'f-furnishing'].forEach((id) => {
         const el = document.getElementById(id);
         if (el) el.addEventListener('change', () => applyFilters());
       });
-
-      filterForm.querySelectorAll('[data-filter-tier]').forEach((btn) => {
-        btn.addEventListener('click', () => applyFilters({ tier: btn.dataset.filterTier }));
-      });
-      filterForm.querySelectorAll('[data-filter-cat]').forEach((btn) => {
-        btn.addEventListener('click', () => applyFilters({ category: btn.dataset.filterCat }));
-      });
-      filterForm.querySelectorAll('[data-filter-avail]').forEach((btn) => {
-        btn.addEventListener('click', () => applyFilters({ availability: btn.dataset.filterAvail }));
-      });
+      filterForm.querySelectorAll('[data-filter-tier]').forEach((btn) => btn.addEventListener('click', () => applyFilters({ tier: btn.dataset.filterTier })));
+      filterForm.querySelectorAll('[data-filter-cat]').forEach((btn) => btn.addEventListener('click', () => applyFilters({ category: btn.dataset.filterCat })));
+      filterForm.querySelectorAll('[data-filter-avail]').forEach((btn) => btn.addEventListener('click', () => applyFilters({ availability: btn.dataset.filterAvail })));
     }
 
-    // Property request form
+    // Property booking request form
     const reqForm = document.getElementById('property-request-form');
     if (reqForm) {
       reqForm.addEventListener('submit', async (e) => {
@@ -273,7 +334,8 @@ const App = {
             duration_months: Number(fd.get('duration_months')),
             message: fd.get('message'),
           });
-          toast('Approval request sent to the property owner!', 'success');
+          toast('Booking request sent to the property owner!', 'success');
+          await this.refreshSession();
           await this.render();
         } catch (err) {
           toast(err.message, 'error');
@@ -282,41 +344,52 @@ const App = {
       });
     }
 
-    // Star picker & review form
+    // Star picker & property detail review form
     const picker = document.getElementById('star-picker');
     if (picker) {
       picker.querySelectorAll('.star-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const val = Number(btn.dataset.star);
           document.getElementById('review-rating-val').value = String(val);
-          picker.querySelectorAll('.star-btn').forEach((s) => {
-            s.classList.toggle('active', Number(s.dataset.star) <= val);
-          });
+          picker.querySelectorAll('.star-btn').forEach((s) => s.classList.toggle('active', Number(s.dataset.star) <= val));
         });
       });
     }
-
     const revForm = document.getElementById('review-form');
     if (revForm) {
       revForm.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const propId = Number(revForm.dataset.propertyId);
         const fd = new FormData(revForm);
         try {
-          await API.post(`/api/properties/${propId}/reviews`, {
+          await API.post(`/api/properties/${Number(revForm.dataset.propertyId)}/reviews`, {
+            target_type: fd.get('target_type') || 'property', rating: Number(fd.get('rating')), title: fd.get('title'), comment: fd.get('comment'),
+          });
+          toast('Review submitted for admin moderation!', 'success');
+          await this.render();
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    }
+
+    // Dashboard review submission
+    const dashRevForm = document.getElementById('dash-review-form');
+    if (dashRevForm) {
+      dashRevForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(dashRevForm);
+        try {
+          await API.post(`/api/properties/${Number(fd.get('property_id'))}/reviews`, {
+            target_type: fd.get('target_type'),
             rating: Number(fd.get('rating')),
             title: fd.get('title'),
             comment: fd.get('comment'),
           });
-          toast('Verified stay review published!', 'success');
+          toast('Review submitted for admin moderation!', 'success');
           await this.render();
-        } catch (err) {
-          toast(err.message, 'error');
-        }
+        } catch (err) { toast(err.message, 'error'); }
       });
     }
 
-    // Tenant document upload
+    // Identity verification multi-doc upload (Tenant & Owner)
     const docForm = document.getElementById('doc-upload-form');
     if (docForm) {
       docForm.addEventListener('submit', async (e) => {
@@ -325,19 +398,73 @@ const App = {
         const btn = docForm.querySelector('button[type="submit"]');
         btn.disabled = true;
         try {
-          const res = await API.post('/api/tenant/documents', fd);
+          const res = await API.post('/api/verifications', fd);
           this.user = res.user;
-          toast('Verification document uploaded! Queued for admin review.', 'success');
-          this.renderHeader();
+          toast('Verification documents submitted for Admin review!', 'success');
+          await this.refreshSession();
           await this.render();
+        } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
+      });
+    }
+
+    // Owner ownership proof upload (separate!)
+    const ownForm = document.getElementById('ownership-upload-form');
+    if (ownForm) {
+      ownForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(ownForm);
+        const btn = ownForm.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          await API.post('/api/verifications', fd);
+          toast('Property ownership proof submitted for Admin review!', 'success');
+          await this.refreshSession();
+          await this.render();
+        } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
+      });
+    }
+
+    // Tenancy proof upload
+    const proofForm = document.getElementById('tenancy-proof-form');
+    if (proofForm) {
+      proofForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(proofForm);
+        const sel = document.getElementById('tp-prop');
+        const opt = sel && sel.options[sel.selectedIndex];
+        if (opt && opt.dataset.bookingId) fd.set('booking_id', opt.dataset.bookingId);
+        const btn = proofForm.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          await API.post('/api/tenant/tenancy-proofs', fd);
+          toast('Tenancy proof submitted for Admin review!', 'success');
+          await this.refreshSession();
+          await this.render();
+        } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
+      });
+    }
+
+    // Inline Owner Add Property form
+    const inlinePropForm = document.getElementById('inline-new-prop-form');
+    if (inlinePropForm) {
+      inlinePropForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(inlinePropForm);
+        if (!fd.get('request_verification')) fd.set('request_verification', 'false');
+        const errBox = document.getElementById('inline-prop-error');
+        errBox.classList.add('hidden');
+        try {
+          await API.post('/api/owner/properties', fd);
+          toast('Property published!', 'success');
+          location.hash = '#/owner/properties';
         } catch (err) {
-          toast(err.message, 'error');
-          btn.disabled = false;
+          errBox.textContent = err.message;
+          errBox.classList.remove('hidden');
         }
       });
     }
 
-    // Profile update
+    // Profile update & photo upload
     const profileForm = document.getElementById('profile-update-form');
     if (profileForm) {
       profileForm.addEventListener('submit', async (e) => {
@@ -347,46 +474,84 @@ const App = {
           const res = await API.patch('/api/auth/profile', {
             name: fd.get('name'),
             occupation: fd.get('occupation'),
+            organization: fd.get('organization'),
+            current_address: fd.get('current_address'),
           });
           this.user = res.user;
-          toast('Profile updated.', 'success');
+          toast('Profile updated!', 'success');
           this.renderHeader();
           await this.render();
-        } catch (err) {
-          toast(err.message, 'error');
-        }
+        } catch (err) { toast(err.message, 'error'); }
       });
     }
 
-    // Change password with live confirmation check
+    const photoForm = document.getElementById('profile-photo-form');
+    if (photoForm) {
+      photoForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(photoForm);
+        try {
+          const res = await API.post('/api/auth/profile/photo', fd);
+          this.user = res.user;
+          toast('Profile photo updated!', 'success');
+          this.renderHeader();
+          await this.render();
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    }
+
+    // Email / Mobile change OTP request
+    document.querySelectorAll('.contact-change-form').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const channel = form.dataset.channel;
+        const val = new FormData(form).get('value');
+        const statusEl = form.querySelector(`[data-cc-status="${channel}"]`);
+        const confirmWrap = form.querySelector(`[data-cc-confirm="${channel}"]`);
+        statusEl.textContent = 'Sending code…';
+        try {
+          const res = await API.post('/api/auth/contact-change/send', { channel, value: val });
+          statusEl.textContent = res.development_code ? `Local dev OTP: ${res.development_code}` : res.message;
+          confirmWrap.classList.remove('hidden');
+        } catch (err) {
+          statusEl.textContent = err.message;
+        }
+      });
+    });
+
+    // Notification preferences
+    const notifPrefsForm = document.getElementById('notif-prefs-form');
+    if (notifPrefsForm) {
+      notifPrefsForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const payload = {};
+        ['verification', 'booking', 'review', 'payment', 'system'].forEach((k) => {
+          payload[k] = Boolean(notifPrefsForm.elements[k].checked);
+        });
+        try {
+          await API.patch('/api/auth/notifications-prefs', payload);
+          toast('Notification preferences saved.', 'success');
+          await this.refreshSession();
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    }
+
+    // Change password with strength & confirm checks
     const cpForm = document.getElementById('change-password-form');
     if (cpForm) {
-      const newEl = document.getElementById('cp-new');
-      const confirmEl = document.getElementById('cp-confirm');
-      const statusEl = document.getElementById('cp-match-status');
-      const checkMatch = () => {
-        if (!confirmEl.value) {
-          statusEl.textContent = '';
-          statusEl.className = 'pw-match-status';
-          return;
-        }
-        if (newEl.value === confirmEl.value) {
-          statusEl.textContent = 'Passwords match.';
-          statusEl.className = 'pw-match-status ok';
-        } else {
-          statusEl.textContent = 'Passwords do not match.';
-          statusEl.className = 'pw-match-status mismatch';
-        }
-      };
-      newEl.addEventListener('input', checkMatch);
-      confirmEl.addEventListener('input', checkMatch);
-
+      this.bindPasswordStrength(
+        document.getElementById('cp-new'),
+        'cp',
+        document.getElementById('cp-confirm'),
+        document.getElementById('cp-match-status')
+      );
       cpForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const fd = new FormData(cpForm);
+        const strengthErr = this.checkStrengthClient(fd.get('new_password'));
+        if (strengthErr) { toast(strengthErr, 'error'); return; }
         if (fd.get('new_password') !== fd.get('confirm_password')) {
-          toast('New password and confirmation do not match.', 'error');
-          return;
+          toast('New password and confirmation do not match.', 'error'); return;
         }
         try {
           await API.post('/api/auth/change-password', {
@@ -396,40 +561,30 @@ const App = {
           });
           toast('Password updated successfully!', 'success');
           cpForm.reset();
-          statusEl.textContent = '';
-          statusEl.className = 'pw-match-status';
-        } catch (err) {
-          toast(err.message, 'error');
-        }
+        } catch (err) { toast(err.message, 'error'); }
       });
     }
 
-    // Self-service account deletion
-    const deleteAccountForm = document.getElementById('delete-account-form');
-    if (deleteAccountForm) {
-      deleteAccountForm.addEventListener('submit', async (e) => {
+    // Account deletion
+    const delForm = document.getElementById('delete-account-form');
+    if (delForm) {
+      delForm.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const formData = new FormData(deleteAccountForm);
-        const button = deleteAccountForm.querySelector('button[type="submit"]');
+        const fd = new FormData(delForm);
         if (!confirm('This permanently deletes your account and cannot be undone. Continue?')) return;
-        button.disabled = true;
+        const btn = delForm.querySelector('button[type="submit"]');
+        btn.disabled = true;
         try {
           await API.request('/api/auth/account', {
             method: 'DELETE',
-            body: {
-              confirmation: formData.get('confirmation'),
-              password: formData.get('password'),
-            },
+            body: { confirmation: fd.get('confirmation'), password: fd.get('password') },
           });
           API.setToken('');
           this.user = null;
           toast('Your account has been permanently deleted.', 'success');
           await this.refreshSession();
           location.hash = '#/';
-        } catch (err) {
-          toast(err.message, 'error');
-          button.disabled = false;
-        }
+        } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
       });
     }
   },
@@ -437,114 +592,112 @@ const App = {
   // =======================
   // Actions
   // =======================
-  async toggleSave(propId, btn) {
-    if (!this.user) {
-      this.openAuthModal('login');
-      return;
+  async confirmContactChange(channel) {
+    const codeInput = document.querySelector(`[data-cc-code="${channel}"]`);
+    const statusEl = document.querySelector(`[data-cc-status="${channel}"]`);
+    if (!codeInput) return;
+    try {
+      const res = await API.post('/api/auth/contact-change/confirm', { channel, code: codeInput.value.trim() });
+      this.user = res.user;
+      toast(res.message, 'success');
+      await this.refreshSession();
+      await this.render();
+    } catch (err) {
+      if (statusEl) statusEl.textContent = err.message;
     }
+  },
+
+  async markNotificationRead(id) {
+    try { await API.patch(`/api/notifications/${id}/read`); await this.refreshSession(); await this.render(); } catch (err) { toast(err.message, 'error'); }
+  },
+
+  async markAllNotificationsRead() {
+    try { await API.post('/api/notifications/read-all'); await this.refreshSession(); await this.render(); } catch (err) { toast(err.message, 'error'); }
+  },
+
+  async upgradePlan(planId, planName, price) {
+    if (!confirm(`Confirm switch to ${planName} (₹${price}/month — recorded demo transaction)?`)) return;
+    try {
+      const res = await API.post('/api/subscriptions/upgrade', { plan_name: planId, payment_method: 'UPI (Sandbox Demo)' });
+      this.user = res.user;
+      toast(`Switched to ${planName}! Receipt: ${res.record.receipt_number}`, 'success');
+      await this.refreshSession();
+      await this.render();
+    } catch (err) { toast(err.message, 'error'); }
+  },
+
+  openReceiptModal(p) {
+    openModal(`
+      <div style="text-align:center;margin-bottom:14px;">
+        <span class="brand-mark" style="margin:0 auto 8px;">${Icons.shieldCheck(18)}</span>
+        <h2 style="margin:0;font-family:var(--font-display);">RentTrust Receipt</h2>
+        <div class="form-hint">${esc(p.receipt_number)}</div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;font-size:0.9rem;border-top:1px solid var(--line-200);border-bottom:1px solid var(--line-200);padding:14px 0;margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;"><span>Description</span><strong>${esc(p.description)}</strong></div>
+        <div style="display:flex;justify-content:space-between;"><span>Transaction Ref</span><code>${esc(p.transaction_ref)}</code></div>
+        <div style="display:flex;justify-content:space-between;"><span>Payment Method</span><span>${esc(p.payment_method)}</span></div>
+        <div style="display:flex;justify-content:space-between;"><span>Status</span><span class="badge ${badgeClassForStatus(p.payment_status)}">${formatStatusLabel(p.payment_status)}</span></div>
+        <div style="display:flex;justify-content:space-between;"><span>Date</span><span>${formatDate(p.created_at)}</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:1.1rem;padding-top:6px;"><strong>Total Paid</strong><strong>${formatINR(p.amount_inr)}</strong></div>
+      </div>
+      <button type="button" class="btn btn-primary btn-full" onclick="window.print()">Print Receipt</button>
+    `);
+  },
+
+  async toggleSave(propId, btn) {
+    if (!this.user) { this.openAuthModal('login', 'tenant'); return; }
+    if (this.user.role !== 'tenant') { toast('Favourites are available for Tenant accounts.', 'error'); return; }
     try {
       const res = await API.post(`/api/properties/${propId}/save`);
-      toast(res.saved ? 'Saved to your homes list.' : 'Removed from saved homes.', 'success');
+      toast(res.saved ? 'Saved to Favourites.' : 'Removed from Favourites.', 'success');
       if (btn.classList.contains('card-save-btn')) {
         btn.classList.toggle('saved', res.saved);
         btn.innerHTML = Icons.heart(res.saved, 15);
-      } else {
-        await this.render();
-      }
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+      } else { await this.render(); }
+    } catch (err) { toast(err.message, 'error'); }
   },
 
   openListPropertyCTA() {
-    if (!this.user) {
-      this.openAuthModal('register', 'owner');
-    } else if (['owner', 'admin'].includes(this.user.role)) {
-      location.hash = '#/owner';
-    } else {
-      toast('Switch to a Property Owner account to list properties.', 'error');
-      this.openPrototypeDrawer();
-    }
+    if (!this.user) this.openAuthModal('login', 'owner');
+    else if (this.user.role === 'owner') location.hash = '#/owner/add-property';
+    else toast('Please log in with a Property Owner account to list properties.', 'error');
   },
 
   openVerifyCTA() {
-    if (!this.user) {
-      this.openAuthModal('register', 'tenant');
-    } else if (this.user.role === 'tenant') {
-      location.hash = '#/dashboard';
-    } else {
-      this.openPrototypeDrawer();
-    }
+    if (!this.user) this.openAuthModal('register', 'tenant');
+    else if (this.user.role === 'tenant') location.hash = '#/dashboard/verification';
+    else if (this.user.role === 'owner') location.hash = '#/owner/verification';
   },
 
   async cancelRequest(reqId) {
-    try {
-      await API.patch(`/api/requests/${reqId}/cancel`);
-      toast('Pending request cancelled.', 'success');
-      await this.render();
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+    try { await API.patch(`/api/requests/${reqId}/cancel`); toast('Booking cancelled.', 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
   },
 
   async decideRequest(reqId, status) {
-    const owner_note = prompt(
-      status === 'approved'
-        ? 'Optional approval note for tenant (e.g., visit timing):'
-        : 'Optional reason for rejecting:',
-      status === 'approved' ? 'Approved! Please call to confirm your visit slot.' : 'Unit already committed to another applicant.'
+    const note = prompt(
+      status === 'approved' ? 'Confirmation note for tenant:' : 'Reason for rejecting:',
+      status === 'approved' ? 'Confirmed! Welcome to RentTrust.' : 'Unit already booked.'
     );
-    if (owner_note === null) return;
-    try {
-      await API.patch(`/api/owner/requests/${reqId}/decision`, { status, owner_note });
-      toast(`Request ${status}.`, 'success');
-      await this.render();
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+    if (note === null) return;
+    try { await API.patch(`/api/owner/bookings/${reqId}/decision`, { status, owner_note: note }); toast(`Booking ${status}.`, 'success'); await this.refreshSession(); await this.render(); } catch (err) { toast(err.message, 'error'); }
   },
 
   async toggleAvailability(propId, nextAvail) {
-    try {
-      await API.patch(`/api/owner/properties/${propId}`, { availability: nextAvail });
-      toast(`Marked listing as ${nextAvail}.`, 'success');
-      await this.render();
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+    try { await API.patch(`/api/owner/properties/${propId}`, { availability: nextAvail }); toast(`Marked ${nextAvail}.`, 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
   },
 
   async requestPropVerify(propId) {
-    try {
-      await API.patch(`/api/owner/properties/${propId}`, { request_verification: true });
-      toast('Submitted listing for RentTrust verification!', 'success');
-      await this.render();
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+    try { await API.patch(`/api/owner/properties/${propId}`, { request_verification: true }); toast('Submitted for property verification!', 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
   },
 
   async deleteProperty(propId) {
     if (!confirm('Delete this property listing permanently?')) return;
-    try {
-      await API.delete(`/api/owner/properties/${propId}`);
-      toast('Property listing deleted.', 'success');
-      await this.render();
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+    try { await API.delete(`/api/owner/properties/${propId}`); toast('Property deleted.', 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
   },
 
-  setAdminTab(tab) {
-    this.adminTab = tab;
-    this.render();
-  },
-
-  setAdminFilter(tab, status) {
-    if (tab === 'docs') this.adminDocFilter = status;
-    if (tab === 'props') this.adminPropFilter = status;
-    this.render();
-  },
+  setAdminTab(tab) { this.adminTab = tab; this.render(); },
+  setAdminFilter(tab, status) { if (tab === 'docs') this.adminDocFilter = status; if (tab === 'props') this.adminPropFilter = status; this.render(); },
 
   togglePasswordVisibility(inputId, btn) {
     const input = document.getElementById(inputId);
@@ -555,61 +708,71 @@ const App = {
     btn.setAttribute('aria-label', isHidden ? 'Hide password' : 'Show password');
   },
 
-  async reviewDoc(docId, status) {
-    const admin_note = prompt(
-      status === 'verified' ? 'Approval note:' : 'Reason for rejection:',
-      status === 'verified' ? 'Document verified clearly.' : 'Please upload a clearer masked document.'
-    );
-    if (admin_note === null) return;
-    try {
-      await API.patch(`/api/admin/documents/${docId}/review`, { status, admin_note });
-      toast(`Tenant document marked ${status}.`, 'success');
-      await this.render();
-    } catch (err) {
-      toast(err.message, 'error');
+  async reviewDoc(verifId, status) {
+    let admin_remarks = '';
+    let rejection_reason = '';
+    if (status === 'rejected') {
+      rejection_reason = prompt('Rejection reason (required):', 'Document image is blurry or details do not match.');
+      if (rejection_reason === null) return;
+      if (!rejection_reason.trim()) { toast('Rejection reason is required.', 'error'); return; }
+      admin_remarks = rejection_reason;
+    } else if (status === 'action_required') {
+      admin_remarks = prompt('Specify additional documents required:', 'Please upload a clearer address proof.');
+      if (admin_remarks === null) return;
+    } else {
+      admin_remarks = prompt('Approval remarks (optional):', 'Identity and documents verified cleanly.');
+      if (admin_remarks === null) return;
     }
+    try {
+      await API.patch(`/api/admin/verifications/${verifId}/review`, { status, admin_remarks, rejection_reason });
+      toast(`Verification marked ${formatStatusLabel(status)}.`, 'success');
+      await this.render();
+    } catch (err) { toast(err.message, 'error'); }
+  },
+
+  async reviewTenancyProof(proofId, status) {
+    let admin_remarks = '';
+    let rejection_reason = '';
+    if (status === 'rejected') {
+      rejection_reason = prompt('Rejection reason (required):', 'Agreement details are incomplete.');
+      if (rejection_reason === null || !rejection_reason.trim()) return;
+      admin_remarks = rejection_reason;
+    } else {
+      admin_remarks = prompt('Remarks:', status === 'verified' ? 'Tenancy proof verified.' : 'Please upload signed pages.');
+      if (admin_remarks === null) return;
+    }
+    try { await API.patch(`/api/admin/tenancy-proofs/${proofId}/review`, { status, admin_remarks, rejection_reason }); toast(`Tenancy proof ${formatStatusLabel(status)}.`, 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
+  },
+
+  async moderateReview(reviewId, status) {
+    const note = prompt('Moderation note (optional):', status === 'published' ? 'Approved for publication.' : 'Violates review guidelines.');
+    if (note === null) return;
+    try { await API.patch(`/api/admin/reviews/${reviewId}/moderate`, { moderation_status: status, admin_note: note }); toast(`Review ${status}.`, 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
   },
 
   async verifyProperty(propId, tier) {
-    const verification_note = prompt('Optional admin note:', tier === 'verified' ? 'Ownership and photos verified by RentTrust.' : '');
+    const verification_note = prompt('Admin note:', tier === 'verified' ? 'Ownership and listing verified by RentTrust.' : '');
     if (verification_note === null) return;
-    try {
-      await API.patch(`/api/admin/properties/${propId}/verify`, { verification_tier: tier, verification_note });
-      toast(`Listing tier updated to ${tier}.`, 'success');
-      await this.render();
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+    try { await API.patch(`/api/admin/properties/${propId}/verify`, { verification_tier: tier, verification_note }); toast(`Property tier set to ${tier}.`, 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
   },
 
   async toggleUserActive(userId, nextState) {
-    try {
-      await API.patch(`/api/admin/users/${userId}/status`, { is_active: nextState });
-      toast(`User account ${nextState ? 'activated' : 'deactivated'}.`, 'success');
-      await this.render();
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+    try { await API.patch(`/api/admin/users/${userId}/status`, { is_active: nextState }); toast(`User ${nextState ? 'activated' : 'deactivated'}.`, 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
   },
 
   async deleteReview(reviewId) {
     if (!confirm('Remove this review?')) return;
-    try {
-      await API.delete(`/api/reviews/${reviewId}`);
-      toast('Review removed.', 'success');
-      await this.render();
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+    try { await API.delete(`/api/reviews/${reviewId}`); toast('Review removed.', 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
   },
 
   // =======================
-  // Modals: Auth & New Property
+  // Auth Modals (Strict Role Separation + Email/Mobile Login + Strong Password)
   // =======================
-  openAuthModal(mode = 'login', defaultRole = 'tenant') {
-    let role = defaultRole;
+  openAuthModal(mode = 'login', defaultRole = 'tenant', prefillId = '') {
+    let role = defaultRole === 'owner' ? 'owner' : 'tenant';
     const renderModal = () => {
       const isLogin = mode === 'login';
+      const roleLabel = role === 'owner' ? 'Owner' : 'Tenant';
       openModal(`
         <div style="margin-bottom:12px;">
           <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
@@ -617,98 +780,78 @@ const App = {
             <strong>RentTrust</strong>
           </div>
           <h2 style="margin:0 0 2px;font-family:var(--font-display);font-size:1.35rem;">
-            ${isLogin ? 'Welcome back' : 'Create your account'}
+            ${isLogin ? `${roleLabel} Login` : `Create ${roleLabel} Account`}
           </h2>
           <p class="form-hint" style="margin:0;">
-            ${isLogin ? 'Sign in as a Tenant or Property Owner.' : 'Join as a Tenant or Property Owner. Admin sign-up is disabled.'}
+            ${isLogin ? `Sign in strictly with your ${roleLabel} account (email or Indian mobile).` : 'Join as a Tenant or Property Owner. Admin sign-up is disabled.'}
           </p>
         </div>
 
         <form id="auth-modal-form" style="display:flex;flex-direction:column;gap:9px;">
           <div id="auth-error" class="form-error hidden"></div>
-          ${!isLogin ? `
-            <div class="role-toggle" id="role-toggle">
-              <button type="button" class="${role === 'tenant' ? 'active' : ''}" data-role="tenant">I'm a Tenant</button>
-              <button type="button" class="${role === 'owner' ? 'active' : ''}" data-role="owner">Property Owner</button>
-            </div>
-            <div class="form-grid-2">
-              <div class="field">
-                <label for="auth-name">Full Name</label>
-                <input id="auth-name" name="name" class="input" placeholder="Siddharth Kulkarni" autocomplete="name" required />
-              </div>
-              <div class="field">
-                <label for="auth-phone">Phone Number</label>
-                <input id="auth-phone" name="phone" type="tel" class="input" placeholder="+919876543210" pattern="\\+[1-9][0-9]{7,14}" autocomplete="tel" required />
-              </div>
-            </div>
-            <small class="form-hint" style="margin-top:-4px;">Include country code with no spaces, e.g. <strong>+919876543210</strong>.</small>
-          ` : ''}
-          <div class="field">
-            <label for="auth-email">Email Address</label>
-            <input id="auth-email" name="email" type="email" class="input" placeholder="you@example.com" autocomplete="email" required />
+          <div class="role-toggle" id="role-toggle">
+            <button type="button" class="${role === 'tenant' ? 'active' : ''}" data-role="tenant">${isLogin ? 'Tenant Login' : "I'm a Tenant"}</button>
+            <button type="button" class="${role === 'owner' ? 'active' : ''}" data-role="owner">${isLogin ? 'Owner Login' : 'Property Owner'}</button>
           </div>
+
+          ${!isLogin ? `
+            <div class="form-grid-2">
+              <div class="field"><label for="auth-name">Full Name</label><input id="auth-name" name="name" class="input" placeholder="Siddharth Kulkarni" autocomplete="name" required /></div>
+              <div class="field"><label for="auth-phone">Indian Mobile</label><input id="auth-phone" name="phone" type="tel" class="input" placeholder="+919876543210" autocomplete="tel" required /></div>
+            </div>
+            <div class="field"><label for="auth-email">Email Address</label><input id="auth-email" name="email" type="email" class="input" placeholder="you@example.com" value="${esc(prefillId)}" autocomplete="email" required /></div>
+          ` : `
+            <div class="field"><label for="auth-identifier">Email or Mobile Number</label><input id="auth-identifier" name="identifier" class="input" placeholder="you@example.com or +919876543210" value="${esc(prefillId)}" autocomplete="username" required /></div>
+          `}
+
           <div class="field">
-            <label for="auth-password">Password</label>
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <label for="auth-password">Password</label>
+              ${isLogin ? `<button type="button" style="border:none;background:none;color:var(--crimson-600);font-size:0.78rem;font-weight:600;padding:0;" onclick="App.openForgotPasswordModal('${role}', document.getElementById('auth-identifier')?.value || '')">Forgot password?</button>` : ''}
+            </div>
             <div class="password-wrap">
-              <input id="auth-password" name="password" type="password" class="input" placeholder="At least 6 characters" minlength="6" autocomplete="${isLogin ? 'current-password' : 'new-password'}" required />
+              <input id="auth-password" name="password" type="password" class="input" placeholder="${isLogin ? 'Enter your password' : 'Strong password (8+ chars)'}" minlength="${isLogin ? 1 : 8}" autocomplete="${isLogin ? 'current-password' : 'new-password'}" required />
               <button type="button" class="password-toggle" aria-label="Show password" onclick="App.togglePasswordVisibility('auth-password', this)">${Icons.eye(15)}</button>
             </div>
+            ${!isLogin ? renderPasswordRulesHtml('auth') : ''}
           </div>
+
           ${!isLogin ? `
             <div class="field">
               <label for="auth-confirm-password">Confirm Password</label>
               <div class="password-wrap">
-                <input id="auth-confirm-password" name="confirm_password" type="password" class="input" placeholder="Re-enter your password" minlength="6" autocomplete="new-password" required />
+                <input id="auth-confirm-password" name="confirm_password" type="password" class="input" placeholder="Re-enter your password" minlength="8" autocomplete="new-password" required />
                 <button type="button" class="password-toggle" aria-label="Show password" onclick="App.togglePasswordVisibility('auth-confirm-password', this)">${Icons.eye(15)}</button>
               </div>
               <div id="auth-pw-match" class="pw-match-status" aria-live="polite"></div>
             </div>
           ` : ''}
-          <button type="submit" class="btn btn-primary btn-full" style="margin-top:4px;">${isLogin ? 'Log in' : 'Create account'}</button>
+
+          <button type="submit" class="btn btn-primary btn-full" style="margin-top:4px;">${isLogin ? `Sign in as ${roleLabel}` : `Create ${roleLabel} account`}</button>
         </form>
 
         <div style="margin-top:12px;text-align:center;font-size:0.85rem;color:var(--ink-600);">
           ${isLogin
-            ? `New to RentTrust? <button type="button" style="border:none;background:none;color:var(--crimson-600);font-weight:700;padding:0;" onclick="App.openAuthModal('register')">Create account</button>`
-            : `Already have an account? <button type="button" style="border:none;background:none;color:var(--crimson-600);font-weight:700;padding:0;" onclick="App.openAuthModal('login')">Log in</button>`}
+            ? `New to RentTrust? <button type="button" style="border:none;background:none;color:var(--crimson-600);font-weight:700;padding:0;" onclick="App.openAuthModal('register', '${role}')">Create ${roleLabel} account</button>`
+            : `Already have an account? <button type="button" style="border:none;background:none;color:var(--crimson-600);font-weight:700;padding:0;" onclick="App.openAuthModal('login', '${role}')">${roleLabel} Login</button>`}
         </div>
-        ${this.demoMode ? `
-          <div style="margin-top:6px;text-align:center;font-size:0.78rem;">
-            <button type="button" style="border:none;background:none;color:var(--ink-500);padding:0;" onclick="App.openPrototypeDrawer()">Need demo credentials? View prototype →</button>
-          </div>
-        ` : ''}
+        ${this.demoMode ? `<div style="margin-top:6px;text-align:center;font-size:0.78rem;"><button type="button" style="border:none;background:none;color:var(--ink-500);padding:0;" onclick="App.openPrototypeDrawer()">Need demo credentials? View prototype →</button></div>` : ''}
       `);
 
-      const toggle = document.getElementById('role-toggle');
-      if (toggle) {
-        toggle.querySelectorAll('button').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            role = btn.dataset.role;
-            toggle.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
-          });
+      document.getElementById('role-toggle').querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          role = btn.dataset.role;
+          renderModal();
         });
-      }
+      });
 
       if (!isLogin) {
-        const pwInput = document.getElementById('auth-password');
-        const cpwInput = document.getElementById('auth-confirm-password');
-        const matchEl = document.getElementById('auth-pw-match');
-        const updateMatch = () => {
-          if (!cpwInput.value) {
-            matchEl.textContent = '';
-            matchEl.className = 'pw-match-status';
-            return;
-          }
-          if (pwInput.value === cpwInput.value) {
-            matchEl.textContent = '✓ Passwords match';
-            matchEl.className = 'pw-match-status ok';
-          } else {
-            matchEl.textContent = 'Passwords do not match';
-            matchEl.className = 'pw-match-status mismatch';
-          }
-        };
-        pwInput.addEventListener('input', updateMatch);
-        cpwInput.addEventListener('input', updateMatch);
+        this.bindPasswordStrength(
+          document.getElementById('auth-password'),
+          'auth',
+          document.getElementById('auth-confirm-password'),
+          document.getElementById('auth-pw-match')
+        );
       }
 
       document.getElementById('auth-modal-form').addEventListener('submit', async (e) => {
@@ -717,25 +860,20 @@ const App = {
         const errBox = document.getElementById('auth-error');
         errBox.classList.add('hidden');
 
-        if (!isLogin && fd.get('password') !== fd.get('confirm_password')) {
-          errBox.textContent = 'Passwords do not match. Please re-enter carefully.';
-          errBox.classList.remove('hidden');
-          return;
+        if (!isLogin) {
+          const strengthErr = this.checkStrengthClient(fd.get('password'));
+          if (strengthErr) { errBox.textContent = strengthErr; errBox.classList.remove('hidden'); return; }
+          if (fd.get('password') !== fd.get('confirm_password')) {
+            errBox.textContent = 'Passwords do not match.'; errBox.classList.remove('hidden'); return;
+          }
         }
 
         try {
           const payload = isLogin
-            ? { email: fd.get('email'), password: fd.get('password') }
-            : {
-                name: fd.get('name'),
-                phone: fd.get('phone'),
-                email: fd.get('email'),
-                password: fd.get('password'),
-                confirm_password: fd.get('confirm_password'),
-                role,
-              };
+            ? { identifier: fd.get('identifier'), password: fd.get('password'), expected_role: role }
+            : { name: fd.get('name'), phone: fd.get('phone'), email: fd.get('email'), password: fd.get('password'), confirm_password: fd.get('confirm_password'), role };
           const res = await API.post(isLogin ? '/api/auth/login' : '/api/auth/register', payload);
-          if (!isLogin && res.verification_required) {
+          if (res.verification_required) {
             closeModal();
             this.openVerificationModal(res.verification_token, res.user);
             return;
@@ -743,9 +881,10 @@ const App = {
           API.setToken(res.token);
           this.user = res.user;
           closeModal();
-          toast(isLogin ? `Welcome back, ${res.user.name}!` : `Account created! Welcome, ${res.user.name}.`, 'success');
+          toast(`Welcome back, ${res.user.name}!`, 'success');
           await this.refreshSession();
-          location.hash = res.user.role === 'owner' ? '#/owner' : '#/dashboard';
+          // Redirect strictly by verified backend role
+          location.hash = res.user.role === 'owner' ? '#/owner/dashboard' : '#/dashboard/bookings';
         } catch (err) {
           if (isLogin && err.data && err.data.verification_required) {
             closeModal();
@@ -757,8 +896,101 @@ const App = {
         }
       });
     };
-
     renderModal();
+  },
+
+  openForgotPasswordModal(role = 'tenant', prefillId = '') {
+    const isWhatsApp = window.RENTTRUST_PHONE_CHANNEL === 'whatsapp';
+    const phoneLabel = isWhatsApp ? 'WhatsApp' : 'SMS / Phone';
+    const roleLabel = capFirst(role);
+    let channel = 'email';
+    let idValue = prefillId || '';
+    let step = 1;
+    let statusMessage = '';
+
+    const renderReset = () => {
+      openModal(`
+        <div style="margin-bottom:12px;">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+            <span class="brand-mark" style="width:26px;height:26px;">${Icons.lock(14)}</span>
+            <strong>RentTrust · ${roleLabel}</strong>
+          </div>
+          <h2 style="margin:0 0 2px;font-family:var(--font-display);font-size:1.35rem;">Reset ${roleLabel} Password</h2>
+          <p class="form-hint" style="margin:0;">${step === 1 ? `Enter your registered email or mobile number to get a 6-digit code via email or ${phoneLabel}.` : 'Enter the 6-digit code and set a strong new password.'}</p>
+        </div>
+        ${step === 1 ? `
+          <form id="fp-send-form" style="display:flex;flex-direction:column;gap:10px;">
+            <div id="fp-error" class="form-error hidden"></div>
+            <div class="field"><label for="fp-id">Email or Mobile Number</label><input id="fp-id" name="identifier" class="input" placeholder="you@example.com or +919876543210" value="${esc(idValue)}" required /></div>
+            <div class="field"><label>Send code via</label>
+              <div class="role-toggle" id="fp-channel-toggle">
+                <button type="button" class="${channel === 'email' ? 'active' : ''}" data-channel="email">Email</button>
+                <button type="button" class="${channel === 'phone' ? 'active' : ''}" data-channel="phone">${phoneLabel}</button>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Send reset code</button>
+          </form>` : `
+          <div class="callout callout-mint" style="margin-bottom:10px;font-size:0.83rem;">${esc(statusMessage)}</div>
+          <form id="fp-confirm-form" style="display:flex;flex-direction:column;gap:9px;">
+            <div id="fp-error" class="form-error hidden"></div>
+            <div class="field"><label for="fp-code">6-Digit Reset Code</label><input id="fp-code" name="code" class="input" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required /></div>
+            <div class="field"><label for="fp-new-pw">New Password</label>
+              <div class="password-wrap"><input id="fp-new-pw" name="new_password" type="password" class="input" minlength="8" autocomplete="new-password" required /><button type="button" class="password-toggle" onclick="App.togglePasswordVisibility('fp-new-pw', this)">${Icons.eye(15)}</button></div>
+              ${renderPasswordRulesHtml('fp')}
+            </div>
+            <div class="field"><label for="fp-confirm-pw">Confirm New Password</label>
+              <div class="password-wrap"><input id="fp-confirm-pw" name="confirm_password" type="password" class="input" minlength="8" autocomplete="new-password" required /><button type="button" class="password-toggle" onclick="App.togglePasswordVisibility('fp-confirm-pw', this)">${Icons.eye(15)}</button></div>
+              <div id="fp-pw-match" class="pw-match-status"></div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Reset Password</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="fp-back-btn">← Change email / resend code</button>
+          </form>`}
+        <div style="margin-top:12px;text-align:center;font-size:0.84rem;">
+          <button type="button" style="border:none;background:none;color:var(--crimson-600);font-weight:700;padding:0;" onclick="${role === 'admin' ? 'App.openAdminLoginModal()' : `App.openAuthModal('login', '${role}', '${esc(idValue)}')`}">Back to ${roleLabel} Login</button>
+        </div>
+      `);
+
+      if (step === 1) {
+        document.getElementById('fp-channel-toggle').querySelectorAll('button').forEach((btn) => {
+          btn.addEventListener('click', () => { channel = btn.dataset.channel; renderReset(); });
+        });
+        document.getElementById('fp-send-form').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          idValue = String(new FormData(e.target).get('identifier') || '').trim();
+          const errBox = document.getElementById('fp-error');
+          errBox.classList.add('hidden');
+          try {
+            const res = await API.post('/api/auth/forgot-password/send', { identifier: idValue, channel, role });
+            statusMessage = res.development_code ? `Local development code: ${res.development_code}` : res.message;
+            step = 2;
+            renderReset();
+          } catch (err) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
+        });
+      } else {
+        this.bindPasswordStrength(document.getElementById('fp-new-pw'), 'fp', document.getElementById('fp-confirm-pw'), document.getElementById('fp-pw-match'));
+        document.getElementById('fp-back-btn').addEventListener('click', () => { step = 1; renderReset(); });
+        document.getElementById('fp-confirm-form').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const errBox = document.getElementById('fp-error');
+          errBox.classList.add('hidden');
+          const strengthErr = this.checkStrengthClient(fd.get('new_password'));
+          if (strengthErr) { errBox.textContent = strengthErr; errBox.classList.remove('hidden'); return; }
+          if (fd.get('new_password') !== fd.get('confirm_password')) { errBox.textContent = 'Passwords do not match.'; errBox.classList.remove('hidden'); return; }
+          try {
+            const res = await API.post('/api/auth/forgot-password/confirm', {
+              identifier: idValue, channel, role, code: fd.get('code'),
+              new_password: fd.get('new_password'), confirm_password: fd.get('confirm_password'),
+            });
+            closeModal();
+            toast(res.message, 'success');
+            if (role === 'admin') this.openAdminLoginModal();
+            else this.openAuthModal('login', role, idValue);
+          } catch (err) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
+        });
+      }
+    };
+    renderReset();
   },
 
   openVerificationModal(token, user) {
@@ -767,43 +999,28 @@ const App = {
     const phoneLabel = isWhatsApp ? 'WhatsApp' : 'Phone';
     const channelPanel = (channel, label, destination, verified) => `
       <section class="role-switch-card" style="display:flex;flex-direction:column;gap:10px;">
-        <div>
-          <strong>${label}</strong>
-          <div class="form-hint">${esc(destination)}</div>
-          <div id="${channel}-verification-status" class="form-hint" aria-live="polite">${verified ? 'Verified.' : 'Not verified yet.'}</div>
-        </div>
+        <div><strong>${label}</strong><div class="form-hint">${esc(destination)}</div><div id="${channel}-verification-status" class="form-hint" aria-live="polite">${verified ? 'Verified.' : 'Not verified yet.'}</div></div>
         ${verified ? '' : `
           <button type="button" class="btn btn-outline btn-sm" data-send-verification="${channel}">Send ${label === 'WhatsApp' ? 'WhatsApp' : label.toLowerCase()} code</button>
           <form data-confirm-verification="${channel}" style="display:flex;gap:8px;">
-            <input class="input" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code" aria-label="${label} verification code" required />
+            <input class="input" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code" required />
             <button type="submit" class="btn btn-primary btn-sm">Verify</button>
-          </form>
-        `}
-      </section>
-    `;
+          </form>`}
+      </section>`;
 
     openModal(`
-      <div style="margin-bottom:18px;">
-        <h2 style="margin:0 0 4px;font-family:var(--font-display);font-size:1.45rem;">Verify your contact details</h2>
-        <p class="form-hint" style="margin:0;">Enter the codes sent to your email and ${isWhatsApp ? 'WhatsApp' : 'phone'} to activate your account.</p>
-      </div>
+      <div style="margin-bottom:14px;"><h2 style="margin:0 0 4px;font-family:var(--font-display);font-size:1.35rem;">Verify your contact details</h2>
+      <p class="form-hint" style="margin:0;">Enter the codes sent to your email and ${isWhatsApp ? 'WhatsApp' : 'mobile number'} to activate your account.</p></div>
       <div style="display:flex;flex-direction:column;gap:12px;">
         ${channelPanel('email', 'Email', user.email, user.email_verified)}
         ${channelPanel('phone', phoneLabel, user.phone, user.phone_verified)}
       </div>
     `, { wide: true });
 
-    document.querySelectorAll('[data-send-verification]').forEach((button) => {
-      button.addEventListener('click', () => this.sendVerificationCode(button.dataset.sendVerification));
-    });
-    document.querySelectorAll('[data-confirm-verification]').forEach((form) => {
-      form.addEventListener('submit', (event) => {
-        event.preventDefault();
-        const code = new FormData(form).get('code');
-        this.confirmVerification(form.dataset.confirmVerification, code);
-      });
-    });
-
+    document.querySelectorAll('[data-send-verification]').forEach((b) => b.addEventListener('click', () => this.sendVerificationCode(b.dataset.sendVerification)));
+    document.querySelectorAll('[data-confirm-verification]').forEach((f) => f.addEventListener('submit', (e) => {
+      e.preventDefault(); this.confirmVerification(f.dataset.confirmVerification, new FormData(f).get('code'));
+    }));
     if (!user.email_verified) this.sendVerificationCode('email');
     if (!user.phone_verified) this.sendVerificationCode('phone');
   },
@@ -813,43 +1030,27 @@ const App = {
     if (!status || !this.verificationToken) return;
     status.textContent = 'Sending code…';
     try {
-      const result = await API.post('/api/auth/verify/send', {
-        verification_token: this.verificationToken,
-        channel,
-      });
-      status.textContent = result.development_code
-        ? `Local development code: ${result.development_code}`
-        : result.message;
-    } catch (err) {
-      status.textContent = err.message;
-    }
+      const res = await API.post('/api/auth/verify/send', { verification_token: this.verificationToken, channel });
+      status.textContent = res.development_code ? `Local development code: ${res.development_code}` : res.message;
+    } catch (err) { status.textContent = err.message; }
   },
 
   async confirmVerification(channel, code) {
     try {
-      const result = await API.post('/api/auth/verify/confirm', {
-        verification_token: this.verificationToken,
-        channel,
-        code,
-      });
-      if (!result.complete) {
+      const res = await API.post('/api/auth/verify/confirm', { verification_token: this.verificationToken, channel, code });
+      if (!res.complete) {
         const status = document.getElementById(`${channel}-verification-status`);
         if (status) status.textContent = 'Verified.';
-        const resendButton = document.querySelector(`[data-send-verification="${channel}"]`);
-        const form = document.querySelector(`[data-confirm-verification="${channel}"]`);
-        if (resendButton) resendButton.disabled = true;
-        if (form) form.querySelectorAll('input, button').forEach((element) => { element.disabled = true; });
-        toast(result.message, 'default');
+        toast(res.message, 'default');
         return;
       }
-
-      API.setToken(result.token);
-      this.user = result.user;
+      API.setToken(res.token);
+      this.user = res.user;
       this.verificationToken = '';
       closeModal();
-      toast(`Email and phone verified. Welcome, ${result.user.name}!`, 'success');
+      toast(`Verified! Welcome, ${res.user.name}.`, 'success');
       await this.refreshSession();
-      location.hash = result.user.role === 'owner' ? '#/owner' : '#/dashboard';
+      location.hash = res.user.role === 'owner' ? '#/owner/dashboard' : '#/dashboard/bookings';
     } catch (err) {
       const status = document.getElementById(`${channel}-verification-status`);
       if (status) status.textContent = err.message;
@@ -857,244 +1058,71 @@ const App = {
   },
 
   openAdminLoginModal() {
-    if (this.user && this.user.role === 'admin') {
-      location.hash = '#/admin';
-      return;
-    }
+    if (this.user && this.user.role === 'admin') { location.hash = '#/admin'; return; }
     openModal(`
-      <div style="margin-bottom:18px;">
+      <div style="margin-bottom:14px;">
         <div class="badge badge-crimson" style="margin-bottom:10px;">${Icons.lock(12)} Restricted Admin Portal</div>
-        <h2 style="margin:0 0 4px;font-family:var(--font-display);font-size:1.4rem;">RentTrust Admin Login</h2>
+        <h2 style="margin:0 0 4px;font-family:var(--font-display);font-size:1.35rem;">RentTrust Admin Login</h2>
         <p class="form-hint" style="margin:0;">Separate access for authorised administrators. No public sign-up.</p>
       </div>
-      <form id="admin-login-form" style="display:flex;flex-direction:column;gap:12px;">
+      <form id="admin-login-form" style="display:flex;flex-direction:column;gap:11px;">
         <div id="admin-auth-error" class="form-error hidden"></div>
+        <div class="field"><label for="adm-id">Admin Email or Mobile</label><input id="adm-id" name="identifier" class="input" placeholder="admin@renttrust.in" required /></div>
         <div class="field">
-          <label for="adm-email">Administrator Email</label>
-          <input id="adm-email" name="email" type="email" class="input" placeholder="admin@renttrust.in" required />
-        </div>
-        <div class="field">
-          <label for="adm-pass">Password</label>
-          <input id="adm-pass" name="password" type="password" class="input" placeholder="••••••••" required />
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <label for="adm-pass">Password</label>
+            <button type="button" style="border:none;background:none;color:var(--crimson-600);font-size:0.78rem;font-weight:600;padding:0;" onclick="App.openForgotPasswordModal('admin', document.getElementById('adm-id')?.value || '')">Forgot password?</button>
+          </div>
+          <div class="password-wrap"><input id="adm-pass" name="password" type="password" class="input" placeholder="••••••••" required /><button type="button" class="password-toggle" onclick="App.togglePasswordVisibility('adm-pass', this)">${Icons.eye(15)}</button></div>
         </div>
         <button type="submit" class="btn btn-primary btn-full">${Icons.lock(15)} Sign in to Admin Panel</button>
       </form>
     `);
-
     document.getElementById('admin-login-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
       const errBox = document.getElementById('admin-auth-error');
       errBox.classList.add('hidden');
       try {
-        const res = await API.post('/api/auth/admin-login', {
-          email: fd.get('email'),
-          password: fd.get('password'),
-        });
+        const res = await API.post('/api/auth/admin-login', { identifier: fd.get('identifier'), password: fd.get('password') });
         API.setToken(res.token);
         this.user = res.user;
         closeModal();
         toast('Signed in to RentTrust Administration.', 'success');
         await this.refreshSession();
         location.hash = '#/admin';
-      } catch (err) {
-        errBox.textContent = err.message;
-        errBox.classList.remove('hidden');
-      }
+      } catch (err) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
     });
   },
 
-  openNewPropertyModal() {
-    openModal(`
-      <h2 style="margin:0 0 6px;font-family:var(--font-display);font-size:1.4rem;">List a Pune Property</h2>
-      <p class="form-hint" style="margin:0 0 18px;">Upload a photo and optionally submit for RentTrust verification.</p>
-      <form id="new-prop-form" style="display:flex;flex-direction:column;gap:12px;">
-        <div id="new-prop-error" class="form-error hidden"></div>
-        <div class="field">
-          <label for="np-title">Property Title</label>
-          <input id="np-title" name="title" class="input" placeholder="e.g., Paud Road Bright 2BHK" required />
-        </div>
-        <div class="form-grid-3">
-          <div class="field">
-            <label for="np-loc">Locality</label>
-            <select id="np-loc" name="locality" class="select">
-              <option value="Kothrud">Kothrud</option>
-              <option value="Karve Nagar">Karve Nagar</option>
-              <option value="Warje">Warje</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="np-cat">Category</label>
-            <select id="np-cat" name="category" class="select">
-              <option value="Homes">Homes</option>
-              <option value="Rentals">Rentals</option>
-              <option value="Rooms">Rooms</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="np-type">Type</label>
-            <select id="np-type" name="property_type" class="select">
-              <option value="1RK">1RK</option>
-              <option value="Room">Room</option>
-              <option value="Shared Room">Shared Room</option>
-              <option value="PG">PG</option>
-              <option value="Studio">Studio</option>
-              <option value="1BHK" selected>1BHK</option>
-              <option value="2BHK">2BHK</option>
-              <option value="3BHK">3BHK</option>
-            </select>
-          </div>
-        </div>
-        <div class="field">
-          <label for="np-addr">Street / Landmark Address</label>
-          <input id="np-addr" name="address" class="input" placeholder="e.g., Near Vanaz Metro, Kothrud, Pune" required />
-        </div>
-        <div class="form-grid-3">
-          <div class="field">
-            <label for="np-rent">Monthly Rent (₹)</label>
-            <input id="np-rent" name="rent_monthly" type="number" min="1000" class="input" placeholder="14000" required />
-          </div>
-          <div class="field">
-            <label for="np-dep">Deposit (₹)</label>
-            <input id="np-dep" name="deposit" type="number" min="0" class="input" placeholder="30000" />
-          </div>
-          <div class="field">
-            <label for="np-furn">Furnishing</label>
-            <select id="np-furn" name="furnishing" class="select">
-              <option value="Unfurnished">Unfurnished</option>
-              <option value="Semi-furnished" selected>Semi-furnished</option>
-              <option value="Furnished">Furnished</option>
-            </select>
-          </div>
-        </div>
-        <div class="form-grid-2">
-          <div class="field">
-            <label for="np-area">Carpet Area (sq.ft)</label>
-            <input id="np-area" name="area_sqft" type="number" min="80" class="input" value="580" />
-          </div>
-          <div class="field">
-            <label for="np-pref">Preferred Tenant</label>
-            <input id="np-pref" name="preferred_tenant" class="input" value="Family / Working Professionals" />
-          </div>
-        </div>
-        <div class="field">
-          <label for="np-amen">Amenities (comma separated)</label>
-          <input id="np-amen" name="amenities" class="input" placeholder="Lift, Balcony, Covered Parking, 24x7 Water" />
-        </div>
-        <div class="field">
-          <label for="np-desc">Description</label>
-          <textarea id="np-desc" name="description" class="textarea" placeholder="Highlight daylight, transit access, society rules..." required></textarea>
-        </div>
-        <div class="field">
-          <label for="np-img">Listing Photo (optional — JPG/PNG/WebP)</label>
-          <input id="np-img" name="image" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" />
-        </div>
-        <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;cursor:pointer;">
-          <input type="checkbox" name="request_verification" value="true" checked />
-          Submit this listing for <strong>RentTrust Admin Verification</strong>
-        </label>
-        <button type="submit" class="btn btn-primary btn-full">Publish Listing</button>
-      </form>
-    `, { wide: true });
-
-    document.getElementById('new-prop-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      if (!fd.get('request_verification')) fd.set('request_verification', 'false');
-      const errBox = document.getElementById('new-prop-error');
-      errBox.classList.add('hidden');
-      try {
-        await API.post('/api/owner/properties', fd);
-        closeModal();
-        toast('New property listing published!', 'success');
-        await this.render();
-      } catch (err) {
-        errBox.textContent = err.message;
-        errBox.classList.remove('hidden');
-      }
-    });
-  },
+  openNewPropertyModal() { location.hash = '#/owner/add-property'; },
 
   openEditPropertyModal(propId) {
     const p = (this.ownerProperties || []).find((item) => item.id === propId);
-    if (!p) {
-      toast('Property details not found. Please refresh the page.', 'error');
-      return;
-    }
+    if (!p) { toast('Property not found. Refresh page.', 'error'); return; }
     openModal(`
       <h2 style="margin:0 0 6px;font-family:var(--font-display);font-size:1.35rem;">Edit Property</h2>
-      <p class="form-hint" style="margin:0 0 14px;">Update details for <strong>${esc(p.title)}</strong>.</p>
       <form id="edit-prop-form" style="display:flex;flex-direction:column;gap:11px;">
         <div id="edit-prop-error" class="form-error hidden"></div>
-        <div class="field">
-          <label for="ep-title">Property Title</label>
-          <input id="ep-title" name="title" class="input" value="${esc(p.title)}" minlength="3" required />
+        <div class="field"><label>Title</label><input name="title" class="input" value="${esc(p.title)}" minlength="3" required /></div>
+        <div class="form-grid-3">
+          <div class="field"><label>Locality</label><select name="locality" class="select">${['Kothrud', 'Karve Nagar', 'Warje'].map((l) => `<option ${p.locality === l ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="field"><label>Category</label><select name="category" class="select">${['Homes', 'Rentals', 'Rooms'].map((c) => `<option ${p.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+          <div class="field"><label>Type</label><select name="property_type" class="select">${['1RK', 'Room', 'Shared Room', 'PG', 'Studio', '1BHK', '2BHK', '3BHK'].map((t) => `<option ${p.property_type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+        </div>
+        <div class="field"><label>Address</label><input name="address" class="input" value="${esc(p.address)}" required /></div>
+        <div class="form-grid-3">
+          <div class="field"><label>Rent (₹)</label><input name="rent_monthly" type="number" min="1000" class="input" value="${esc(p.rent_monthly)}" required /></div>
+          <div class="field"><label>Deposit (₹)</label><input name="deposit" type="number" min="0" class="input" value="${esc(p.deposit)}" /></div>
+          <div class="field"><label>Furnishing</label><select name="furnishing" class="select">${['Unfurnished', 'Semi-furnished', 'Furnished'].map((f) => `<option ${p.furnishing === f ? 'selected' : ''}>${f}</option>`).join('')}</select></div>
         </div>
         <div class="form-grid-3">
-          <div class="field">
-            <label for="ep-loc">Locality</label>
-            <select id="ep-loc" name="locality" class="select">
-              ${['Kothrud', 'Karve Nagar', 'Warje'].map((l) => `<option value="${l}" ${p.locality === l ? 'selected' : ''}>${l}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label for="ep-cat">Category</label>
-            <select id="ep-cat" name="category" class="select">
-              ${['Homes', 'Rentals', 'Rooms'].map((c) => `<option value="${c}" ${p.category === c ? 'selected' : ''}>${c}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label for="ep-type">Type</label>
-            <select id="ep-type" name="property_type" class="select">
-              ${['1RK', 'Room', 'Shared Room', 'PG', 'Studio', '1BHK', '2BHK', '3BHK'].map((t) => `<option value="${t}" ${p.property_type === t ? 'selected' : ''}>${t}</option>`).join('')}
-            </select>
-          </div>
+          <div class="field"><label>Area (sq.ft)</label><input name="area_sqft" type="number" min="80" class="input" value="${esc(p.area_sqft || 450)}" /></div>
+          <div class="field"><label>Preferred Tenant</label><input name="preferred_tenant" class="input" value="${esc(p.preferred_tenant || 'Any')}" /></div>
+          <div class="field"><label>Availability</label><select name="availability" class="select"><option ${p.availability === 'Available' ? 'selected' : ''}>Available</option><option ${p.availability === 'Unavailable' ? 'selected' : ''}>Unavailable</option></select></div>
         </div>
-        <div class="field">
-          <label for="ep-addr">Street / Landmark Address</label>
-          <input id="ep-addr" name="address" class="input" value="${esc(p.address)}" required />
-        </div>
-        <div class="form-grid-3">
-          <div class="field">
-            <label for="ep-rent">Monthly Rent (₹)</label>
-            <input id="ep-rent" name="rent_monthly" type="number" min="1000" class="input" value="${esc(p.rent_monthly)}" required />
-          </div>
-          <div class="field">
-            <label for="ep-dep">Deposit (₹)</label>
-            <input id="ep-dep" name="deposit" type="number" min="0" class="input" value="${esc(p.deposit)}" />
-          </div>
-          <div class="field">
-            <label for="ep-furn">Furnishing</label>
-            <select id="ep-furn" name="furnishing" class="select">
-              ${['Unfurnished', 'Semi-furnished', 'Furnished'].map((f) => `<option value="${f}" ${p.furnishing === f ? 'selected' : ''}>${f}</option>`).join('')}
-            </select>
-          </div>
-        </div>
-        <div class="form-grid-3">
-          <div class="field">
-            <label for="ep-area">Carpet Area (sq.ft)</label>
-            <input id="ep-area" name="area_sqft" type="number" min="80" class="input" value="${esc(p.area_sqft || 450)}" />
-          </div>
-          <div class="field">
-            <label for="ep-pref">Preferred Tenant</label>
-            <input id="ep-pref" name="preferred_tenant" class="input" value="${esc(p.preferred_tenant || 'Any')}" />
-          </div>
-          <div class="field">
-            <label for="ep-avail">Availability</label>
-            <select id="ep-avail" name="availability" class="select">
-              <option value="Available" ${p.availability === 'Available' ? 'selected' : ''}>Available</option>
-              <option value="Unavailable" ${p.availability === 'Unavailable' ? 'selected' : ''}>Unavailable</option>
-            </select>
-          </div>
-        </div>
-        <div class="field">
-          <label for="ep-amen">Amenities (comma separated)</label>
-          <input id="ep-amen" name="amenities" class="input" value="${esc((p.amenities || []).join(', '))}" />
-        </div>
-        <div class="field">
-          <label for="ep-desc">Description</label>
-          <textarea id="ep-desc" name="description" class="textarea" required>${esc(p.description)}</textarea>
-        </div>
+        <div class="field"><label>Amenities (comma separated)</label><input name="amenities" class="input" value="${esc((p.amenities || []).join(', '))}" /></div>
+        <div class="field"><label>Description</label><textarea name="description" class="textarea" required>${esc(p.description)}</textarea></div>
         <button type="submit" class="btn btn-primary btn-full">Save Changes</button>
       </form>
     `, { wide: true });
@@ -1102,98 +1130,61 @@ const App = {
     document.getElementById('edit-prop-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
-      const errBox = document.getElementById('edit-prop-error');
-      errBox.classList.add('hidden');
       try {
         await API.patch(`/api/owner/properties/${propId}`, {
-          title: fd.get('title'),
-          locality: fd.get('locality'),
-          category: fd.get('category'),
-          property_type: fd.get('property_type'),
-          address: fd.get('address'),
-          rent_monthly: Number(fd.get('rent_monthly')),
-          deposit: Number(fd.get('deposit')),
-          furnishing: fd.get('furnishing'),
-          area_sqft: Number(fd.get('area_sqft')),
-          preferred_tenant: fd.get('preferred_tenant'),
-          availability: fd.get('availability'),
-          amenities: fd.get('amenities'),
-          description: fd.get('description'),
+          title: fd.get('title'), locality: fd.get('locality'), category: fd.get('category'),
+          property_type: fd.get('property_type'), address: fd.get('address'),
+          rent_monthly: Number(fd.get('rent_monthly')), deposit: Number(fd.get('deposit')),
+          furnishing: fd.get('furnishing'), area_sqft: Number(fd.get('area_sqft')),
+          preferred_tenant: fd.get('preferred_tenant'), availability: fd.get('availability'),
+          amenities: fd.get('amenities'), description: fd.get('description'),
         });
         closeModal();
-        toast('Property updated successfully!', 'success');
+        toast('Property updated!', 'success');
         await this.render();
       } catch (err) {
-        errBox.textContent = err.message;
-        errBox.classList.remove('hidden');
+        document.getElementById('edit-prop-error').textContent = err.message;
+        document.getElementById('edit-prop-error').classList.remove('hidden');
       }
     });
   },
 
-  // =======================
-  // Prototype Drawer (Quick Role Preview & Demo Sign-in)
-  // =======================
   openPrototypeDrawer() {
     if (!this.demoMode) return;
     const root = document.getElementById('drawer-root');
     root.innerHTML = `
       <div class="drawer-panel">
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <div style="display:flex;align-items:center;gap:8px;font-weight:800;font-family:var(--font-display);">
-            ${Icons.layers(18)} RentTrust Prototype Roles
-          </div>
+          <div style="display:flex;align-items:center;gap:8px;font-weight:800;font-family:var(--font-display);">${Icons.layers(18)} RentTrust Prototype Roles</div>
           <button type="button" class="modal-close" style="position:static;" onclick="App.closePrototypeDrawer()">${Icons.close(16)}</button>
         </div>
-        <p class="form-hint" style="margin:0;">
-          Explore every working workflow backed by the live Node.js + SQLite backend. Switch roles instantly using the seeded demo accounts below.
-        </p>
-
+        <p class="form-hint" style="margin:0;">Switch roles instantly using the seeded local demo accounts (login also works with their mobile numbers).</p>
         <div class="role-switch-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>Verified Tenant</strong>
-            <span class="badge badge-verified">Verified</span>
-          </div>
-          <div class="form-hint"><code>tenant@renttrust.in</code> / <code>Tenant@123</code><br/>Unlocks verified contacts, requests, and protected stay reviews.</div>
-          <button type="button" class="btn btn-primary btn-sm" onclick="App.quickDemoLogin('tenant@renttrust.in', 'Tenant@123', false, '#/dashboard')">Sign in as Verified Tenant</button>
+          <div style="display:flex;justify-content:space-between;"><strong>Verified Tenant</strong><span class="badge badge-verified">Verified</span></div>
+          <div class="form-hint"><code>tenant@renttrust.in</code> / <code>+919765411223</code><br/>Password: <code>Tenant@123</code></div>
+          <button type="button" class="btn btn-primary btn-sm" onclick="App.quickDemoLogin('tenant@renttrust.in', 'Tenant@123', 'tenant', '#/dashboard/bookings')">Sign in as Verified Tenant</button>
         </div>
-
         <div class="role-switch-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>Pending Tenant</strong>
-            <span class="badge badge-pending">Pending</span>
-          </div>
-          <div class="form-hint"><code>priya.tenant@renttrust.in</code> / <code>Tenant@123</code><br/>ID uploaded & queued — test gated access to verified homes.</div>
-          <button type="button" class="btn btn-outline btn-sm" onclick="App.quickDemoLogin('priya.tenant@renttrust.in', 'Tenant@123', false, '#/dashboard')">Sign in as Pending Tenant</button>
+          <div style="display:flex;justify-content:space-between;"><strong>Pending Tenant</strong><span class="badge badge-pending_review">Pending Review</span></div>
+          <div class="form-hint"><code>priya.tenant@renttrust.in</code> / <code>+919765488990</code><br/>Password: <code>Tenant@123</code></div>
+          <button type="button" class="btn btn-outline btn-sm" onclick="App.quickDemoLogin('priya.tenant@renttrust.in', 'Tenant@123', 'tenant', '#/dashboard/verification')">Sign in as Pending Tenant</button>
         </div>
-
         <div class="role-switch-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>Property Owner</strong>
-            <span class="badge badge-available">Owner</span>
-          </div>
-          <div class="form-hint"><code>owner@renttrust.in</code> / <code>Owner@123</code><br/>Create listings, toggle availability, approve/reject requests.</div>
-          <button type="button" class="btn btn-outline btn-sm" onclick="App.quickDemoLogin('owner@renttrust.in', 'Owner@123', false, '#/owner')">Sign in as Property Owner</button>
+          <div style="display:flex;justify-content:space-between;"><strong>Property Owner</strong><span class="badge badge-available">Owner</span></div>
+          <div class="form-hint"><code>owner@renttrust.in</code> / <code>+919822144120</code><br/>Password: <code>Owner@123</code></div>
+          <button type="button" class="btn btn-outline btn-sm" onclick="App.quickDemoLogin('owner@renttrust.in', 'Owner@123', 'owner', '#/owner/dashboard')">Sign in as Property Owner</button>
         </div>
-
         <div class="role-switch-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>Administrator</strong>
-            <span class="badge badge-crimson">${Icons.lock(11)} Restricted</span>
-          </div>
-          <div class="form-hint"><code>admin@renttrust.in</code> / <code>Admin@123</code><br/>Review tenant documents, verify listings, view audit logs.</div>
-          <button type="button" class="btn btn-outline btn-sm" onclick="App.quickDemoLogin('admin@renttrust.in', 'Admin@123', true, '#/admin')">Sign in to Admin Portal</button>
+          <div style="display:flex;justify-content:space-between;"><strong>Administrator</strong><span class="badge badge-crimson">${Icons.lock(11)} Restricted</span></div>
+          <div class="form-hint"><code>admin@renttrust.in</code> / <code>Admin@123</code></div>
+          <button type="button" class="btn btn-outline btn-sm" onclick="App.quickDemoLogin('admin@renttrust.in', 'Admin@123', 'admin', '#/admin')">Sign in to Admin Portal</button>
         </div>
-
-        <div style="display:flex;flex-direction:column;gap:8px;margin-top:auto;">
-          <button type="button" class="btn btn-ghost btn-sm" onclick="App.closePrototypeDrawer();location.hash='#/design-system'">Open Design System</button>
+        <div style="margin-top:auto;display:flex;flex-direction:column;gap:8px;">
           ${this.user ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.logout();App.closePrototypeDrawer()">Log out (browse as Guest)</button>` : ''}
         </div>
-      </div>
-    `;
+      </div>`;
     root.classList.remove('hidden');
-    root.onclick = (e) => {
-      if (e.target === root) this.closePrototypeDrawer();
-    };
+    root.onclick = (e) => { if (e.target === root) this.closePrototypeDrawer(); };
   },
 
   closePrototypeDrawer() {
@@ -1202,27 +1193,26 @@ const App = {
     root.innerHTML = '';
   },
 
-  async quickDemoLogin(email, password, isAdmin, targetHash) {
+  async quickDemoLogin(email, password, role, targetHash) {
     if (!this.demoMode) return;
     try {
-      const res = await API.post(isAdmin ? '/api/auth/admin-login' : '/api/auth/login', { email, password });
+      const res = role === 'admin'
+        ? await API.post('/api/auth/admin-login', { identifier: email, password })
+        : await API.post('/api/auth/login', { identifier: email, password, expected_role: role });
       API.setToken(res.token);
       this.user = res.user;
       this.closePrototypeDrawer();
       toast(`Signed in as ${res.user.name} (${res.user.role}).`, 'success');
       await this.refreshSession();
       location.hash = targetHash;
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+    } catch (err) { toast(err.message, 'error'); }
   },
 
   async logout() {
-    try {
-      await API.post('/api/auth/logout');
-    } catch {}
+    try { await API.post('/api/auth/logout'); } catch {}
     API.setToken('');
     this.user = null;
+    this.unreadNotifications = 0;
     toast('Logged out.', 'default');
     await this.refreshSession();
     location.hash = '#/';

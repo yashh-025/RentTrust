@@ -375,7 +375,7 @@ const Pages = {
           <div style="width:100%;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <strong>Request ${capFirst(myReq.status)}</strong>
-              <span class="badge ${badgeClassForStatus(myReq.status)}">${esc(myReq.status)}</span>
+              <span class="badge ${badgeClassForStatus(myReq.status)}">${esc(formatStatusLabel(myReq.status))}</span>
             </div>
             <div style="margin-top:4px;font-size:0.83rem;">Type: ${esc(capFirst(myReq.request_type))} · Move-in: ${esc(myReq.move_in_date || 'Flexible')}</div>
             ${myReq.owner_note ? `<div style="margin-top:6px;padding:8px 10px;background:rgba(255,255,255,0.65);border-radius:6px;font-size:0.82rem;"><strong>Owner note:</strong> ${esc(myReq.owner_note)}</div>` : ''}
@@ -417,7 +417,7 @@ const Pages = {
           ${Icons.lock(17)}
           <div>${esc(data.request_block_reason)}</div>
         </div>
-        ${!App.user ? `<button type="button" class="btn btn-primary btn-full" onclick="App.openAuthModal('login')">Log in to continue</button>` : ''}`;
+        ${!App.user ? `<button type="button" class="btn btn-primary btn-full" onclick="App.openAuthModal('login', 'tenant')">Tenant Login to continue</button>` : ''}`;
     }
 
     const reviewFormHtml = data.can_review
@@ -425,14 +425,23 @@ const Pages = {
         <form id="review-form" data-property-id="${p.id}" class="panel-card" style="margin-bottom:20px;display:flex;flex-direction:column;gap:12px;background:var(--surface-50);">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <h4 style="margin:0;">Write your verified review</h4>
-            <span class="badge badge-verified">Approved tenant</span>
+            <span class="badge badge-verified">Eligible tenant</span>
           </div>
-          <div class="field">
-            <label>Rating</label>
-            <div class="star-picker" id="star-picker">
-              ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn active" data-star="${n}" aria-label="${n} star">★</button>`).join('')}
+          <div class="form-grid-2">
+            <div class="field">
+              <label>Rating</label>
+              <div class="star-picker" id="star-picker">
+                ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn active" data-star="${n}" aria-label="${n} star">★</button>`).join('')}
+              </div>
+              <input type="hidden" name="rating" id="review-rating-val" value="5" />
             </div>
-            <input type="hidden" name="rating" id="review-rating-val" value="5" />
+            <div class="field">
+              <label for="rev-target">Review About</label>
+              <select id="rev-target" name="target_type" class="select">
+                <option value="property">Property</option>
+                <option value="owner">Owner</option>
+              </select>
+            </div>
           </div>
           <div class="field">
             <label for="rev-title">Headline</label>
@@ -442,13 +451,16 @@ const Pages = {
             <label for="rev-comment">Your experience</label>
             <textarea id="rev-comment" name="comment" class="textarea" placeholder="Share honest details about the flat, water supply, locality, and owner responsiveness." required></textarea>
           </div>
-          <div>
-            <button type="submit" class="btn btn-primary btn-sm">Publish Verified Review</button>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <button type="submit" class="btn btn-primary btn-sm">Submit Review for Moderation</button>
+            <span class="form-hint">Published after Admin review.</span>
           </div>
         </form>`
       : `<div class="callout callout-mint" style="margin-bottom:18px;">
           ${Icons.shieldCheck(17)}
-          <div><strong>Review protected:</strong> ${data.my_review ? 'You have already posted a verified review for this property.' : 'Only tenants with an owner-approved visit or tenancy request for this home can submit a review.'}</div>
+          <div><strong>Review protected:</strong> ${data.my_review
+            ? `You submitted a review (Status: <strong>${esc(formatStatusLabel(data.my_review.moderation_status || 'published'))}</strong>).`
+            : 'Only tenants with an owner-approved booking or verified tenancy proof for this home can submit a review.'}</div>
         </div>`;
 
     return `
@@ -607,7 +619,7 @@ const Pages = {
               <div class="pillar-icon">${Icons.fileCheck(22)}</div>
               <h3 style="margin:0 0 8px;font-family:var(--font-display);">1. Document Verified</h3>
               <p style="margin:0;color:var(--ink-600);font-size:0.92rem;line-height:1.6;">
-                Anyone can browse unverified sample listings for free. To unlock verified listings and contact owners directly, tenants upload a masked ID (Aadhaar, PAN, Passport, or College ID). Files are stored privately and reviewed strictly by RentTrust administrators.
+                Anyone can browse unverified sample listings for free. To unlock verified listings and contact owners directly, tenants and owners upload a masked government ID (Aadhaar, Passport, Driving Licence, or Voter ID). Sensitive numbers are encrypted and files are reviewed strictly by RentTrust administrators.
               </p>
             </div>
             <div class="pillar-card">
@@ -621,7 +633,7 @@ const Pages = {
               <div class="pillar-icon">${Icons.shieldCheck(22)}</div>
               <h3 style="margin:0 0 8px;font-family:var(--font-display);">3. Review Protected</h3>
               <p style="margin:0;color:var(--ink-600);font-size:0.92rem;line-height:1.6;">
-                Fake reviews are structurally blocked at the API level. Only tenants holding an owner-approved request record for a specific property can publish a rating and review for that home.
+                Fake reviews are structurally blocked at the API level. Only tenants holding an owner-approved booking or admin-verified tenancy proof can submit a review, which is published after Admin moderation.
               </p>
             </div>
           </div>

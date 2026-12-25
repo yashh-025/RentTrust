@@ -55,24 +55,27 @@ New tenant and owner registrations require **password confirmation** plus verify
 - **SMS Fallback (Twilio):** set `PHONE_OTP_CHANNEL=sms` and `TWILIO_FROM_NUMBER`.
 
 ### Core Trust Workflows
-1. **Free-to-browse sample listings:** No login required to browse the 15 unverified Pune listings.
-2. **Document verified access:** Owner contacts and requests on `verified` listings stay locked until a tenant uploads an ID and an admin approves it.
-3. **Approval controlled:** Owners review each tenant's verification badge before approving/rejecting requests.
-4. **Review protected:** Reviews are blocked unless the tenant holds an owner-approved request for that property.
-5. **Separate Admin Login:** Public registration rejects `role: "admin"` (`403`). Admins sign in strictly through `/api/auth/admin-login`.
-6. **Private document storage:** Verification files are streamed only by `/api/documents/:id/file` to the owning user or an admin.
-7. **Self-service account deletion:** Tenants and owners can permanently delete their account with email + password confirmation.
+1. **Strict role-based authentication:** Separate **Tenant Login**, **Owner Login**, and protected **Admin Login**. Users can sign in with their registered **email or Indian mobile number**. The backend enforces the account's real database role and rejects cross-role logins (`403`). Owners do not see the Tenant-only `Find Home` link.
+2. **Strong registration & OTP verification:** Mandatory full name, unique email, unique Indian mobile (`+91XXXXXXXXXX`), strong password (8+ chars, upper, lower, digit, special), confirm password match, and OTP verification for both email and mobile/WhatsApp.
+3. **Forgot password for Tenant, Owner, and Admin:** Three-step OTP recovery (`/send` → `/verify` → `/confirm`) with expiry, attempt limits, rate limiting, and non-enumerating messages.
+4. **Compact 9-table database:** `users`, `verifications`, `properties`, `bookings`, `tenancy_proofs`, `reviews`, `subscriptions_payments`, `notifications`, and `favourites` (legacy tables migrate automatically without data loss). Audit logs append to `data/audit.log`.
+5. **Private multi-document verification:** Accepts Aadhaar (masked + AES-256-GCM encrypted), Passport, Driving Licence, or Voter ID alongside profile photo, selfie, and address proof. Owner **property ownership proof** and **authorization documents** are tracked separately from identity verification. Admin can **Approve**, **Reject** (reason required), or mark **Action Required**.
+6. **Dashboards & moderation:** 11-section Tenant sidebar (`Find Home`, `My Bookings`, `Notifications`, `Tenancy Proof`, `Reviews & Ratings`, `Favourites`, `Premium`, `Payments`, `My Profile & Verification`, `Settings`, `Logout`), 12-section Owner sidebar (no `Find Home`), and 9-tab Admin Portal. Approving a `tenancy` booking marks the property `Unavailable`; reviews require an approved booking or verified tenancy proof and are published after Admin moderation.
 
 ### Key Full-Stack API Endpoints
-- `GET /api/health` · `GET /api/stats`
+- `GET /api/health` · `GET /api/stats` · `GET /runtime-config.js`
 - `POST /api/auth/register` · `POST /api/auth/verify/send` · `POST /api/auth/verify/confirm` · `POST /api/auth/login` · `POST /api/auth/admin-login` · `POST /api/auth/logout` · `GET /api/auth/me`
-- `PATCH /api/auth/profile` · `POST /api/auth/change-password` · `DELETE /api/auth/account`
+- `PATCH /api/auth/profile` · `POST /api/auth/profile/photo` · `POST /api/auth/contact-change/send` · `POST /api/auth/contact-change/confirm` · `PATCH /api/auth/notifications-prefs` · `POST /api/auth/change-password` · `DELETE /api/auth/account`
+- `POST /api/auth/forgot-password/send` · `POST /api/auth/forgot-password/verify` · `POST /api/auth/forgot-password/confirm`
 - `GET /api/properties` · `GET /api/properties/:id` · `POST /api/properties/:id/save`
-- `POST /api/properties/:id/requests` · `PATCH /api/requests/:id/cancel`
+- `POST /api/properties/:id/requests` (`/api/bookings`) · `PATCH /api/requests/:id/cancel` (`/api/bookings/:id/cancel`)
 - `POST /api/properties/:id/reviews` · `DELETE /api/reviews/:id`
-- `GET /api/tenant/dashboard` · `POST /api/tenant/documents` · `GET /api/documents/:id/file`
-- `GET /api/owner/dashboard` · `POST /api/owner/properties` · `PATCH /api/owner/properties/:id` · `DELETE /api/owner/properties/:id` · `PATCH /api/owner/requests/:id/decision`
-- `GET /api/admin/overview` · `PATCH /api/admin/documents/:id/review` · `PATCH /api/admin/properties/:id/verify` · `PATCH /api/admin/users/:id/status`
+- `GET /api/notifications` · `PATCH /api/notifications/:id/read` · `POST /api/notifications/read-all`
+- `GET /api/plans` · `GET /api/payments` · `POST /api/subscriptions/upgrade`
+- `GET /api/tenant/dashboard` · `POST /api/verifications` (`/api/tenant/documents`) · `GET /api/verifications/:id/file/:slot` (`/api/documents/:id/file`)
+- `POST /api/tenant/tenancy-proofs` · `GET /api/tenancy-proofs/:id/file`
+- `GET /api/owner/dashboard` · `POST /api/owner/properties` · `PATCH /api/owner/properties/:id` · `DELETE /api/owner/properties/:id` · `PATCH /api/owner/requests/:id/decision` (`/api/owner/bookings/:id/decision`)
+- `GET /api/admin/overview` · `PATCH /api/admin/verifications/:id/review` (`/api/admin/documents/:id/review`) · `PATCH /api/admin/tenancy-proofs/:id/review` · `PATCH /api/admin/reviews/:id/moderate` · `PATCH /api/admin/properties/:id/verify` · `PATCH /api/admin/users/:id/status`
 
 ### Deploy on Render
 The `render.yaml` Blueprint deploys the Node app with a persistent 1 GB disk for SQLite and uploaded files.

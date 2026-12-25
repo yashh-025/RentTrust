@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const express = require('express');
-const { db, logAudit } = require('./db');
+const { db, logAudit, createNotification, getAuthChallenges, setAuthChallenges } = require('./db');
 const {
   sanitizeUser,
   setSessionCookie,
@@ -16,27 +16,8 @@ const MAX_SENDS_PER_WINDOW = 5;
 const MAX_ATTEMPTS = 5;
 const OTP_SECRET = process.env.RENTTRUST_SECRET || 'renttrust-local-dev-secret-v1';
 
-function hashCode(code) {
-  return crypto.createHmac('sha256', OTP_SECRET).update(code).digest('hex');
-}
-
-function getVerificationUser(req, res) {
-  const payload = verifyToken((req.body || {}).verification_token);
-  if (!payload || payload.purpose !== 'contact-verification' || !Number.isInteger(payload.uid)) {
-    res.status(401).json({ error: 'Your verification session expired. Please register again.' });
-    return null;
-  }
-
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.uid);
-  if (!user) {
-    res.status(404).json({ error: 'Account not found.' });
-    return null;
-  }
-  if (!user.is_active) {
-    res.status(403).json({ error: 'This account has been deactivated.' });
-    return null;
-  }
-  return user;
+function hashCode(purpose, code) {
+  return crypto.createHmac('sha256', OTP_SECRET).update(`${purpose}:${code}`).digest('hex');
 }
 
 function getPhoneChannel() {
@@ -84,16 +65,8 @@ async function deliverWhatsAppCode(destination, code) {
             name: templateName,
             language: { code: templateLang },
             components: [
-              {
-                type: 'body',
-                parameters: [{ type: 'text', text: code }],
-              },
-              {
-                type: 'button',
-                sub_type: 'url',
-                index: '0',
-                parameters: [{ type: 'text', text: code }],
-              },
+              { type: 'body', parameters: [{ type: 'text', text: code }] },
+              { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: code }] },
             ],
           },
         }
@@ -214,6 +187,90 @@ async function deliverCode(channel, destination, code) {
   return {};
 }
 
+// Reusable per-user challenge engine stored compactly in users.auth_challenges_json
+function issueChallenge(userId, bucketKey, destination = '') {
+  const challenges = getAuthChallenges(userId);
+  const existing = challenges[bucketKey] || null;
+  const now = Date.now();
+
+  const windowStartedAt = existing && existing.window_started_at && now - Date.parse(existing.window_started_at) < RATE_WINDOW_MS
+    ? existing.window_started_at
+    : new Date(now).toISOString();
+  const sendsInWindow = existing && windowStartedAt === existing.window_started_at
+    ? Number(existing.sent_count || 0)
+    : 0;
+
+  if (sendsInWindow >= MAX_SENDS_PER_WINDOW) {
+    return { ok: false, status: 429, error: 'Too many codes requested. Try again in an hour.' };
+  }
+  if (existing && existing.last_sent_at && now - Date.parse(existing.last_sent_at) < RESEND_DELAY_MS) {
+    return { ok: false, status: 429, error: 'Wait 60 seconds before requesting another code.' };
+  }
+
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  const sentAt = new Date(now);
+  challenges[bucketKey] = {
+    code_hash: hashCode(bucketKey, code),
+    destination,
+    expires_at: new Date(now + CODE_TTL_MS).toISOString(),
+    attempts: 0,
+    window_started_at: windowStartedAt,
+    sent_count: sendsInWindow + 1,
+    last_sent_at: sentAt.toISOString(),
+  };
+  setAuthChallenges(userId, challenges);
+  return { ok: true, code };
+}
+
+function verifyChallenge(userId, bucketKey, suppliedCode) {
+  const challenges = getAuthChallenges(userId);
+  const entry = challenges[bucketKey];
+  if (!entry || !entry.code_hash) {
+    return { ok: false, status: 400, error: 'Request a verification code first.' };
+  }
+  if (Date.parse(entry.expires_at) <= Date.now()) {
+    delete challenges[bucketKey];
+    setAuthChallenges(userId, challenges);
+    return { ok: false, status: 400, error: 'That code expired. Request a new one.' };
+  }
+  if (Number(entry.attempts || 0) >= MAX_ATTEMPTS) {
+    return { ok: false, status: 429, error: 'Too many incorrect attempts. Request a new code.' };
+  }
+
+  const expected = Buffer.from(entry.code_hash, 'hex');
+  const supplied = Buffer.from(hashCode(bucketKey, String(suppliedCode || '')), 'hex');
+  if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) {
+    entry.attempts = Number(entry.attempts || 0) + 1;
+    challenges[bucketKey] = entry;
+    setAuthChallenges(userId, challenges);
+    return { ok: false, status: 400, error: 'That verification code is not correct.' };
+  }
+
+  const destination = entry.destination || '';
+  delete challenges[bucketKey];
+  setAuthChallenges(userId, challenges);
+  return { ok: true, destination };
+}
+
+function getVerificationUser(req, res) {
+  const payload = verifyToken((req.body || {}).verification_token);
+  if (!payload || payload.purpose !== 'contact-verification' || !Number.isInteger(payload.uid)) {
+    res.status(401).json({ error: 'Your verification session expired. Please register or log in again.' });
+    return null;
+  }
+
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.uid);
+  if (!user) {
+    res.status(404).json({ error: 'Account not found.' });
+    return null;
+  }
+  if (!user.is_active) {
+    res.status(403).json({ error: 'This account has been deactivated.' });
+    return null;
+  }
+  return user;
+}
+
 router.post('/send', async (req, res) => {
   const user = getVerificationUser(req, res);
   if (!user) return;
@@ -226,56 +283,15 @@ router.post('/send', async (req, res) => {
     return res.status(409).json({ error: `${channel === 'email' ? 'Email' : 'Phone'} is already verified.` });
   }
 
-  const rateLimit = db.prepare(
-    'SELECT window_started_at, sent_count, last_sent_at FROM contact_verification_rate_limits WHERE user_id = ? AND channel = ?'
-  ).get(user.id, channel);
-  const now = Date.now();
-  const windowStartedAt = rateLimit && now - Date.parse(rateLimit.window_started_at) < RATE_WINDOW_MS
-    ? rateLimit.window_started_at
-    : new Date(now).toISOString();
-  const sendsInWindow = rateLimit && windowStartedAt === rateLimit.window_started_at
-    ? rateLimit.sent_count
-    : 0;
-  if (sendsInWindow >= MAX_SENDS_PER_WINDOW) {
-    return res.status(429).json({ error: 'You have requested too many codes. Try again in an hour.' });
-  }
-  if (rateLimit && now - Date.parse(rateLimit.last_sent_at) < RESEND_DELAY_MS) {
-    return res.status(429).json({ error: 'Wait 60 seconds before requesting another code.' });
-  }
-
   const destination = channel === 'email' ? user.email : user.phone;
-  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-  const sentAt = new Date(now);
-  db.prepare(`
-    INSERT INTO contact_verification_codes (user_id, channel, code_hash, expires_at, attempts)
-    VALUES (?, ?, ?, ?, 0)
-    ON CONFLICT(user_id, channel) DO UPDATE SET
-      code_hash = excluded.code_hash,
-      expires_at = excluded.expires_at,
-      attempts = 0
-  `).run(
-    user.id,
-    channel,
-    hashCode(code),
-    new Date(sentAt.getTime() + CODE_TTL_MS).toISOString()
-  );
-  db.prepare(`
-    INSERT INTO contact_verification_rate_limits (user_id, channel, window_started_at, sent_count, last_sent_at)
-    VALUES (?, ?, ?, 1, ?)
-    ON CONFLICT(user_id, channel) DO UPDATE SET
-      window_started_at = excluded.window_started_at,
-      sent_count = excluded.sent_count,
-      last_sent_at = excluded.last_sent_at
-  `).run(
-    user.id,
-    channel,
-    windowStartedAt,
-    sentAt.toISOString()
-  );
+  const issued = issueChallenge(user.id, `verify_${channel}`, destination);
+  if (!issued.ok) {
+    return res.status(issued.status).json({ error: issued.error });
+  }
 
   try {
     const phoneChannel = getPhoneChannel();
-    const delivery = await deliverCode(channel, destination, code);
+    const delivery = await deliverCode(channel, destination, issued.code);
     const channelLabel = channel === 'email'
       ? 'email'
       : (phoneChannel === 'whatsapp' ? 'WhatsApp' : 'phone');
@@ -302,32 +318,13 @@ router.post('/confirm', (req, res) => {
     return res.status(409).json({ error: `${channel === 'email' ? 'Email' : 'Phone'} is already verified.` });
   }
 
-  const challenge = db.prepare(
-    'SELECT * FROM contact_verification_codes WHERE user_id = ? AND channel = ?'
-  ).get(user.id, channel);
-  if (!challenge) {
-    return res.status(400).json({ error: 'Request a verification code first.' });
-  }
-  if (Date.parse(challenge.expires_at) <= Date.now()) {
-    db.prepare('DELETE FROM contact_verification_codes WHERE user_id = ? AND channel = ?').run(user.id, channel);
-    return res.status(400).json({ error: 'That code expired. Request a new one.' });
-  }
-  if (challenge.attempts >= MAX_ATTEMPTS) {
-    return res.status(429).json({ error: 'Too many incorrect attempts. Request a new code.' });
-  }
-
-  const expected = Buffer.from(challenge.code_hash, 'hex');
-  const supplied = Buffer.from(hashCode(String(code)), 'hex');
-  if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) {
-    db.prepare('UPDATE contact_verification_codes SET attempts = attempts + 1 WHERE user_id = ? AND channel = ?')
-      .run(user.id, channel);
-    return res.status(400).json({ error: 'That code is not correct.' });
+  const result = verifyChallenge(user.id, `verify_${channel}`, code);
+  if (!result.ok) {
+    return res.status(result.status).json({ error: result.error });
   }
 
   const column = channel === 'email' ? 'email_verified' : 'phone_verified';
   db.prepare(`UPDATE users SET ${column} = 1 WHERE id = ?`).run(user.id);
-  db.prepare('DELETE FROM contact_verification_codes WHERE user_id = ? AND channel = ?')
-    .run(user.id, channel);
 
   const verifiedUser = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
   const complete = Boolean(verifiedUser.email_verified && verifiedUser.phone_verified);
@@ -342,6 +339,14 @@ router.post('/confirm', (req, res) => {
     });
   }
 
+  createNotification(
+    verifiedUser.id,
+    'system',
+    'Welcome to RentTrust!',
+    'Your email and mobile number are verified. Complete your identity verification to unlock all verified features.',
+    verifiedUser.role === 'owner' ? '#/owner/verification' : '#/dashboard/verification'
+  );
+
   const token = signToken({ uid: verifiedUser.id, role: verifiedUser.role });
   setSessionCookie(res, token);
   return res.json({
@@ -353,5 +358,7 @@ router.post('/confirm', (req, res) => {
 
 router.deliverCode = deliverCode;
 router.getPhoneChannel = getPhoneChannel;
+router.issueChallenge = issueChallenge;
+router.verifyChallenge = verifyChallenge;
 
 module.exports = router;
