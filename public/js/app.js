@@ -763,6 +763,8 @@ const App = {
 
   openVerificationModal(token, user) {
     this.verificationToken = token;
+    const isWhatsApp = window.RENTTRUST_PHONE_CHANNEL === 'whatsapp';
+    const phoneLabel = isWhatsApp ? 'WhatsApp' : 'Phone';
     const channelPanel = (channel, label, destination, verified) => `
       <section class="role-switch-card" style="display:flex;flex-direction:column;gap:10px;">
         <div>
@@ -771,7 +773,7 @@ const App = {
           <div id="${channel}-verification-status" class="form-hint" aria-live="polite">${verified ? 'Verified.' : 'Not verified yet.'}</div>
         </div>
         ${verified ? '' : `
-          <button type="button" class="btn btn-outline btn-sm" data-send-verification="${channel}">Send ${label.toLowerCase()} code</button>
+          <button type="button" class="btn btn-outline btn-sm" data-send-verification="${channel}">Send ${label === 'WhatsApp' ? 'WhatsApp' : label.toLowerCase()} code</button>
           <form data-confirm-verification="${channel}" style="display:flex;gap:8px;">
             <input class="input" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code" aria-label="${label} verification code" required />
             <button type="submit" class="btn btn-primary btn-sm">Verify</button>
@@ -783,11 +785,11 @@ const App = {
     openModal(`
       <div style="margin-bottom:18px;">
         <h2 style="margin:0 0 4px;font-family:var(--font-display);font-size:1.45rem;">Verify your contact details</h2>
-        <p class="form-hint" style="margin:0;">Enter the codes sent to your email and phone to activate your account.</p>
+        <p class="form-hint" style="margin:0;">Enter the codes sent to your email and ${isWhatsApp ? 'WhatsApp' : 'phone'} to activate your account.</p>
       </div>
       <div style="display:flex;flex-direction:column;gap:12px;">
         ${channelPanel('email', 'Email', user.email, user.email_verified)}
-        ${channelPanel('phone', 'Phone', user.phone, user.phone_verified)}
+        ${channelPanel('phone', phoneLabel, user.phone, user.phone_verified)}
       </div>
     `, { wide: true });
 

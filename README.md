@@ -42,11 +42,17 @@ npm test
 | **Property Owner** | `owner@renttrust.in` | `Owner@123` | `#/owner` |
 | **Admin (Restricted)** | `admin@renttrust.in` | `Admin@123` | `#/admin` *(via Admin Login only)* |
 
-### Verify Email & Phone
+### Verify Email & Phone (WhatsApp or SMS)
 New tenant and owner registrations require **password confirmation** plus verifying both their email address and phone number before signing in. Phone numbers must use international E.164 format (e.g., `+919876543210`). Codes expire after 10 minutes, allow 5 incorrect attempts, and are rate-limited to 5 sends per contact per hour (1 minute between sends).
 
-- **Production Email (Resend):** set `RESEND_API_KEY` and `RENTTRUST_EMAIL_FROM`
-- **Production SMS (Twilio):** set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER`
+- **Local Development (`RENTTRUST_DEV_OTP=true`):** No provider keys needed — codes display directly inside the verification popup.
+- **Email (Resend):** set `RESEND_API_KEY` and `RENTTRUST_EMAIL_FROM`
+- **WhatsApp Option A — Twilio WhatsApp Sandbox *(easiest for demos)*:**
+  - Set `PHONE_OTP_CHANNEL=whatsapp`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_WHATSAPP_FROM=whatsapp:+14155238886` (your Twilio Sandbox sender number).
+  - Have each tester send the Twilio Sandbox join code (e.g., `join <words>`) from their WhatsApp to `+1 415 523 8886` once before registering.
+- **WhatsApp Option B — Meta WhatsApp Cloud API:**
+  - Set `PHONE_OTP_CHANNEL=whatsapp`, `WHATSAPP_PROVIDER=meta`, `WHATSAPP_CLOUD_TOKEN`, and `WHATSAPP_PHONE_NUMBER_ID` (plus optional `WHATSAPP_TEMPLATE_NAME` and `WHATSAPP_TEMPLATE_LANG` for an approved authentication template).
+- **SMS Fallback (Twilio):** set `PHONE_OTP_CHANNEL=sms` and `TWILIO_FROM_NUMBER`.
 
 ### Core Trust Workflows
 1. **Free-to-browse sample listings:** No login required to browse the 15 unverified Pune listings.

@@ -39,6 +39,118 @@ function getVerificationUser(req, res) {
   return user;
 }
 
+function getPhoneChannel() {
+  const configured = String(process.env.PHONE_OTP_CHANNEL || '').trim().toLowerCase();
+  if (configured === 'whatsapp') return 'whatsapp';
+  if (configured === 'sms') return 'sms';
+  if (process.env.TWILIO_WHATSAPP_FROM || (process.env.WHATSAPP_CLOUD_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID)) {
+    return 'whatsapp';
+  }
+  return 'sms';
+}
+
+function toWhatsAppAddress(value) {
+  const trimmed = String(value || '').trim();
+  return trimmed.startsWith('whatsapp:') ? trimmed : `whatsapp:${trimmed}`;
+}
+
+async function deliverWhatsAppCode(destination, code) {
+  const providerPref = String(process.env.WHATSAPP_PROVIDER || '').trim().toLowerCase();
+  const hasTwilioWhatsApp = Boolean(
+    process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_WHATSAPP_FROM
+  );
+  const hasMetaWhatsApp = Boolean(
+    process.env.WHATSAPP_CLOUD_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID
+  );
+
+  const useMeta = providerPref === 'meta' || (!providerPref && !hasTwilioWhatsApp && hasMetaWhatsApp);
+
+  if (useMeta) {
+    const token = process.env.WHATSAPP_CLOUD_TOKEN;
+    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+    const templateName = String(process.env.WHATSAPP_TEMPLATE_NAME || '').trim();
+    const templateLang = String(process.env.WHATSAPP_TEMPLATE_LANG || 'en_US').trim();
+    if (!token || !phoneNumberId) {
+      throw new Error('Meta WhatsApp Cloud API is not configured.');
+    }
+
+    const toDigits = String(destination).replace(/\D/g, '');
+    const payload = templateName
+      ? {
+          messaging_product: 'whatsapp',
+          to: toDigits,
+          type: 'template',
+          template: {
+            name: templateName,
+            language: { code: templateLang },
+            components: [
+              {
+                type: 'body',
+                parameters: [{ type: 'text', text: code }],
+              },
+              {
+                type: 'button',
+                sub_type: 'url',
+                index: '0',
+                parameters: [{ type: 'text', text: code }],
+              },
+            ],
+          },
+        }
+      : {
+          messaging_product: 'whatsapp',
+          to: toDigits,
+          type: 'text',
+          text: {
+            body: `Your RentTrust verification code is ${code}. It expires in 10 minutes.`,
+          },
+        };
+
+    const response = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }
+    );
+    if (!response.ok) {
+      throw new Error(`WhatsApp Cloud API delivery failed with status ${response.status}.`);
+    }
+    return {};
+  }
+
+  const accountSid = process.env.TWILIO_ACCOUNT_SID;
+  const authToken = process.env.TWILIO_AUTH_TOKEN;
+  const from = process.env.TWILIO_WHATSAPP_FROM;
+  if (!accountSid || !authToken || !from) {
+    throw new Error('WhatsApp verification is not configured.');
+  }
+
+  const response = await fetch(
+    `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${accountSid}:${authToken}`).toString('base64')}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        To: toWhatsAppAddress(destination),
+        From: toWhatsAppAddress(from),
+        Body: `Your RentTrust verification code is ${code}. It expires in 10 minutes.`,
+      }),
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Twilio WhatsApp delivery failed with status ${response.status}.`);
+  }
+  return {};
+}
+
 async function deliverCode(channel, destination, code) {
   if (process.env.NODE_ENV !== 'production' && process.env.RENTTRUST_DEV_OTP === 'true') {
     return { development_code: code };
@@ -68,6 +180,10 @@ async function deliverCode(channel, destination, code) {
       throw new Error(`Email delivery failed with status ${response.status}.`);
     }
     return {};
+  }
+
+  if (getPhoneChannel() === 'whatsapp') {
+    return deliverWhatsAppCode(destination, code);
   }
 
   const accountSid = process.env.TWILIO_ACCOUNT_SID;
@@ -158,9 +274,14 @@ router.post('/send', async (req, res) => {
   );
 
   try {
+    const phoneChannel = getPhoneChannel();
     const delivery = await deliverCode(channel, destination, code);
+    const channelLabel = channel === 'email'
+      ? 'email'
+      : (phoneChannel === 'whatsapp' ? 'WhatsApp' : 'phone');
     return res.json({
-      message: `Verification code sent to your ${channel}.`,
+      message: `Verification code sent to your ${channelLabel}.`,
+      phone_channel: phoneChannel,
       ...(delivery.development_code ? { development_code: delivery.development_code } : {}),
     });
   } catch (error) {
@@ -229,5 +350,8 @@ router.post('/confirm', (req, res) => {
     token,
   });
 });
+
+router.deliverCode = deliverCode;
+router.getPhoneChannel = getPhoneChannel;
 
 module.exports = router;

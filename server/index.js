@@ -43,7 +43,10 @@ app.get('/runtime-config.js', (_, res) => {
   res
     .type('application/javascript')
     .set('Cache-Control', 'no-store')
-    .send(`window.RENTTRUST_DEMO_MODE = ${process.env.NODE_ENV !== 'production'};`);
+    .send(
+      `window.RENTTRUST_DEMO_MODE = ${process.env.NODE_ENV !== 'production'};` +
+      `window.RENTTRUST_PHONE_CHANNEL = ${JSON.stringify(contactVerificationRoutes.getPhoneChannel())};`
+    );
 });
 
 // Public static files & property images (verification docs are NEVER served statically!)
