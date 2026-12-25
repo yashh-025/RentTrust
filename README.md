@@ -1,7 +1,83 @@
-# RentTrust
-RentTrust is a rental property platform designed to make renting safer, easier, and more transparent. It connects property owners and tenants, helps users discover rental properties, and builds trust through verified listings, transparent information, and a reliable rental process.
+# RentTrust Platform
 
-## Run locally
+RentTrust is a rental property platform designed to make renting safer, easier, and more transparent — connecting property owners and tenants across **Kothrud, Karve Nagar, and Warje (Pune, Maharashtra)** with verified listings, approval controls, and protected reviews.
+
+This repository currently contains **two runnable tracks side-by-side**:
+1. **Full-Stack Web App (`server/`, `public/`, root `package.json`)** — Node.js 22 + Express + built-in SQLite (`node:sqlite`) matching the Figma Make design, complete with Auth, Password Confirmation, Email/Phone OTP verification, Document Upload Verification, Owner Portal (Create/Edit/Delete + Approvals), Protected Reviews, Admin Portal, and Self-Service Account Deletion.
+2. **MySQL Owner API (`Backend/`, `docker-compose.yml`)** — Express + MySQL 8 owner/property API with Docker Compose setup.
+
+---
+
+## Option 1: Run the Full-Stack App Locally (Node.js 22+, zero DB setup)
+
+```bash
+npm install
+```
+
+Copy `.env.example` to `.env`:
+- **PowerShell:** `Copy-Item .env.example .env`
+- **macOS / Linux:** `cp .env.example .env`
+
+Keep `RENTTRUST_DEV_OTP=true` in `.env` for local development (codes show right inside the verification popup instead of sending real email/SMS). Do **not** enable `RENTTRUST_DEV_OTP=true` on a public server.
+
+Start the app:
+```bash
+npm start
+```
+
+Open `http://localhost:3000`. The SQLite database (`data/renttrust.db`) initializes and seeds automatically on first boot (15 Figma sample listings + 5 verified listings + 1 pending listing + demo accounts + sample documents + requests + verified review).
+
+Run automated tests:
+```bash
+npm test
+```
+
+### Local Demo Accounts (also available in the **View prototype** drawer)
+
+| Role | Email | Password | Portal |
+|---|---|---|---|
+| **Verified Tenant** | `tenant@renttrust.in` | `Tenant@123` | `#/dashboard` |
+| **Pending Tenant** | `priya.tenant@renttrust.in` | `Tenant@123` | `#/dashboard` |
+| **Unverified Tenant** | `rohan.tenant@renttrust.in` | `Tenant@123` | `#/dashboard` |
+| **Property Owner** | `owner@renttrust.in` | `Owner@123` | `#/owner` |
+| **Admin (Restricted)** | `admin@renttrust.in` | `Admin@123` | `#/admin` *(via Admin Login only)* |
+
+### Verify Email & Phone
+New tenant and owner registrations require **password confirmation** plus verifying both their email address and phone number before signing in. Phone numbers must use international E.164 format (e.g., `+919876543210`). Codes expire after 10 minutes, allow 5 incorrect attempts, and are rate-limited to 5 sends per contact per hour (1 minute between sends).
+
+- **Production Email (Resend):** set `RESEND_API_KEY` and `RENTTRUST_EMAIL_FROM`
+- **Production SMS (Twilio):** set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER`
+
+### Core Trust Workflows
+1. **Free-to-browse sample listings:** No login required to browse the 15 unverified Pune listings.
+2. **Document verified access:** Owner contacts and requests on `verified` listings stay locked until a tenant uploads an ID and an admin approves it.
+3. **Approval controlled:** Owners review each tenant's verification badge before approving/rejecting requests.
+4. **Review protected:** Reviews are blocked unless the tenant holds an owner-approved request for that property.
+5. **Separate Admin Login:** Public registration rejects `role: "admin"` (`403`). Admins sign in strictly through `/api/auth/admin-login`.
+6. **Private document storage:** Verification files are streamed only by `/api/documents/:id/file` to the owning user or an admin.
+7. **Self-service account deletion:** Tenants and owners can permanently delete their account with email + password confirmation.
+
+### Key Full-Stack API Endpoints
+- `GET /api/health` · `GET /api/stats`
+- `POST /api/auth/register` · `POST /api/auth/verify/send` · `POST /api/auth/verify/confirm` · `POST /api/auth/login` · `POST /api/auth/admin-login` · `POST /api/auth/logout` · `GET /api/auth/me`
+- `PATCH /api/auth/profile` · `POST /api/auth/change-password` · `DELETE /api/auth/account`
+- `GET /api/properties` · `GET /api/properties/:id` · `POST /api/properties/:id/save`
+- `POST /api/properties/:id/requests` · `PATCH /api/requests/:id/cancel`
+- `POST /api/properties/:id/reviews` · `DELETE /api/reviews/:id`
+- `GET /api/tenant/dashboard` · `POST /api/tenant/documents` · `GET /api/documents/:id/file`
+- `GET /api/owner/dashboard` · `POST /api/owner/properties` · `PATCH /api/owner/properties/:id` · `DELETE /api/owner/properties/:id` · `PATCH /api/owner/requests/:id/decision`
+- `GET /api/admin/overview` · `PATCH /api/admin/documents/:id/review` · `PATCH /api/admin/properties/:id/verify` · `PATCH /api/admin/users/:id/status`
+
+### Deploy on Render
+The `render.yaml` Blueprint deploys the Node app with a persistent 1 GB disk for SQLite and uploaded files.
+1. Select the `fullstack-app` (or merged `main`) branch in GitHub.
+2. In Render, choose **New → Blueprint** and connect this repository.
+3. Supply `RENTTRUST_ADMIN_PASSWORD` (16+ chars) plus Resend/Twilio credentials as private env vars.
+4. Deploy and sign in to the Admin Portal as `admin@renttrust.in`.
+
+---
+
+## Option 2: Run the MySQL Owner API (`Backend/` + Docker Compose)
 
 Install Docker Desktop (or Docker Engine with the Compose plugin), then from the repository root run:
 
@@ -9,19 +85,10 @@ Install Docker Desktop (or Docker Engine with the Compose plugin), then from the
 docker compose up --build
 ```
 
-This starts MySQL 8, initializes the schema, adds a sample owner and property, and starts the API. The database is stored in a Docker volume, so it remains between restarts. Stop the services with `Ctrl+C` or `docker compose down`; the data volume is preserved.
+This starts MySQL 8, initializes `Backend/db/schema.sql`, seeds a sample owner and property (`Backend/db/002-local-dev-seed.sql`), and starts the Owner API at `http://127.0.0.1:3000`.
+- `GET /api/owners/:ownerId` — fetch owner profile
+- `PUT /api/owners/:ownerId` — update owner name, mobile number, or address
+- `GET /api/owners/:ownerId/properties` — list owner properties
+- `GET /api/owners/:ownerId/dashboard` — fetch property statistics
 
-The API is available at `http://127.0.0.1:3000`. To check the sample data, open `http://127.0.0.1:3000/api/owners/1` or `http://127.0.0.1:3000/api/owners/1/properties`.
-
-The local database uses development-only default passwords. To override them, create a root `.env` file with `MYSQL_ROOT_PASSWORD` and `MYSQL_PASSWORD` set before starting Compose. Do not reuse these local defaults for a deployed environment.
-
-The standalone MySQL schema in `Backend/db/schema.sql` requires MySQL 8.0 or later. It creates the `renttrust` database, owner/property tables, and relationship tables checked by property deletion.
-
-Available routes:
-
-- `GET /api/owners/:ownerId` - fetch the owner's profile
-- `PUT /api/owners/:ownerId` - update the owner's name, mobile number, or address
-- `GET /api/owners/:ownerId/properties` - list the owner's properties
-- `GET /api/owners/:ownerId/dashboard` - fetch property statistics
-
-These endpoints currently have no authentication or authorization. The Compose setup binds the API to loopback only; do not expose it on a network until access control is added. For direct `npm start` use outside Compose, the server also binds to loopback by default.
+*(Note: Both options default to port `3000`, so run one at a time or set `PORT=3001` for the full-stack app. The MySQL Compose API endpoints currently have no authentication and bind to loopback only.)*
