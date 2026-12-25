@@ -71,7 +71,8 @@ function initSchema() {
       email_verified INTEGER NOT NULL DEFAULT 1,
       phone_verified INTEGER NOT NULL DEFAULT 1,
       is_active INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      updated_at TEXT
     );
   `);
 
@@ -89,6 +90,7 @@ function initSchema() {
   ensureColumn('users', 'auth_challenges_json', "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn('users', 'email_verified', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn('users', 'phone_verified', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('users', 'updated_at', 'TEXT');
 
   // If an existing legacy users table enforces the old CHECK constraint on verification_status,
   // rebuild it safely with the updated schema while preserving every user row and id.
@@ -122,7 +124,8 @@ function initSchema() {
         email_verified INTEGER NOT NULL DEFAULT 1,
         phone_verified INTEGER NOT NULL DEFAULT 1,
         is_active INTEGER NOT NULL DEFAULT 1,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        updated_at TEXT
       );
     `);
     const insUser = db.prepare(`
@@ -131,10 +134,11 @@ function initSchema() {
         verification_status, verification_note, rejection_reason, verified_by, verified_at,
         occupation, organization, current_address, profile_photo_url,
         subscription_plan, notification_prefs_json, pending_email, pending_phone,
-        auth_challenges_json, email_verified, phone_verified, is_active, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        auth_challenges_json, email_verified, phone_verified, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const u of legacyUsers) {
+      const createdAt = u.created_at || new Date().toISOString();
       insUser.run(
         u.id,
         u.name,
@@ -159,7 +163,8 @@ function initSchema() {
         u.email_verified ?? 1,
         u.phone_verified ?? 1,
         u.is_active ?? 1,
-        u.created_at || new Date().toISOString()
+        createdAt,
+        u.updated_at || createdAt
       );
     }
     db.exec('PRAGMA foreign_keys = ON;');
@@ -170,6 +175,7 @@ function initSchema() {
       UPDATE users SET verification_status = 'pending_review' WHERE verification_status = 'pending';
     `);
   }
+  db.exec('UPDATE users SET updated_at = created_at WHERE updated_at IS NULL;');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS properties (
@@ -276,12 +282,16 @@ function initSchema() {
     CREATE TABLE IF NOT EXISTS reviews (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+      owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       tenant_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       booking_id INTEGER REFERENCES bookings(id) ON DELETE SET NULL,
+      tenancy_proof_id INTEGER REFERENCES tenancy_proofs(id) ON DELETE SET NULL,
       target_type TEXT NOT NULL DEFAULT 'property' CHECK(target_type IN ('property', 'owner')),
       rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),
+      owner_rating INTEGER CHECK(owner_rating IS NULL OR (owner_rating >= 1 AND owner_rating <= 5)),
       title TEXT NOT NULL,
       comment TEXT NOT NULL,
+      owner_review TEXT,
       moderation_status TEXT NOT NULL DEFAULT 'published' CHECK(moderation_status IN ('pending', 'published', 'rejected')),
       admin_note TEXT,
       is_verified_stay INTEGER NOT NULL DEFAULT 1,
@@ -327,9 +337,27 @@ function initSchema() {
 
   // Ensure reviews columns exist on upgraded DBs
   ensureColumn('reviews', 'booking_id', 'INTEGER');
+  ensureColumn('reviews', 'owner_id', 'INTEGER');
+  ensureColumn('reviews', 'tenancy_proof_id', 'INTEGER');
   ensureColumn('reviews', 'target_type', "TEXT NOT NULL DEFAULT 'property'");
+  ensureColumn('reviews', 'owner_rating', 'INTEGER');
+  ensureColumn('reviews', 'owner_review', 'TEXT');
   ensureColumn('reviews', 'moderation_status', "TEXT NOT NULL DEFAULT 'published'");
   ensureColumn('reviews', 'admin_note', 'TEXT');
+
+  // Backfill ERD foreign key links on existing review rows
+  db.exec(`
+    UPDATE reviews
+    SET owner_id = (SELECT p.owner_id FROM properties p WHERE p.id = reviews.property_id)
+    WHERE owner_id IS NULL;
+    UPDATE reviews
+    SET tenancy_proof_id = (
+      SELECT tp.id FROM tenancy_proofs tp
+      WHERE tp.property_id = reviews.property_id AND tp.tenant_id = reviews.tenant_id AND tp.status = 'verified'
+      ORDER BY tp.id DESC LIMIT 1
+    )
+    WHERE tenancy_proof_id IS NULL;
+  `);
 
   // One-time non-destructive migrations from legacy tables into the 9-table schema
   if (tableExists('tenant_documents')) {
@@ -406,12 +434,16 @@ function initSchema() {
         CREATE TABLE reviews (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+          owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
           tenant_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           booking_id INTEGER REFERENCES bookings(id) ON DELETE SET NULL,
+          tenancy_proof_id INTEGER REFERENCES tenancy_proofs(id) ON DELETE SET NULL,
           target_type TEXT NOT NULL DEFAULT 'property' CHECK(target_type IN ('property', 'owner')),
           rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),
+          owner_rating INTEGER CHECK(owner_rating IS NULL OR (owner_rating >= 1 AND owner_rating <= 5)),
           title TEXT NOT NULL,
           comment TEXT NOT NULL,
+          owner_review TEXT,
           moderation_status TEXT NOT NULL DEFAULT 'published' CHECK(moderation_status IN ('pending', 'published', 'rejected')),
           admin_note TEXT,
           is_verified_stay INTEGER NOT NULL DEFAULT 1,
@@ -419,11 +451,11 @@ function initSchema() {
         );
       `);
       const insRev = db.prepare(`
-        INSERT INTO reviews (id, property_id, tenant_id, booking_id, target_type, rating, title, comment, moderation_status, is_verified_stay, created_at)
-        VALUES (?, ?, ?, ?, 'property', ?, ?, ?, 'published', ?, ?)
+        INSERT INTO reviews (id, property_id, owner_id, tenant_id, booking_id, tenancy_proof_id, target_type, rating, owner_rating, title, comment, owner_review, moderation_status, is_verified_stay, created_at)
+        VALUES (?, ?, (SELECT owner_id FROM properties WHERE id = ?), ?, ?, NULL, 'property', ?, NULL, ?, ?, NULL, 'published', ?, ?)
       `);
       for (const rv of oldReviews) {
-        insRev.run(rv.id, rv.property_id, rv.tenant_id, rv.request_id || rv.booking_id || null, rv.rating, rv.title, rv.comment, rv.is_verified_stay ?? 1, rv.created_at);
+        insRev.run(rv.id, rv.property_id, rv.property_id, rv.tenant_id, rv.request_id || rv.booking_id || null, rv.rating, rv.title, rv.comment, rv.is_verified_stay ?? 1, rv.created_at);
       }
       db.exec('PRAGMA foreign_keys = ON;');
     }
@@ -476,6 +508,8 @@ function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_bookings_tenant ON bookings(tenant_id);
     CREATE INDEX IF NOT EXISTS idx_proofs_tenant ON tenancy_proofs(tenant_id);
     CREATE INDEX IF NOT EXISTS idx_reviews_property ON reviews(property_id);
+    CREATE INDEX IF NOT EXISTS idx_reviews_owner ON reviews(owner_id);
+    CREATE INDEX IF NOT EXISTS idx_reviews_proof ON reviews(tenancy_proof_id);
     CREATE INDEX IF NOT EXISTS idx_payments_user ON subscriptions_payments(user_id);
     CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id);
   `);

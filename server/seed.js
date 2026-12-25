@@ -718,22 +718,26 @@ function seed() {
   );
 
   // Seed tenancy proof
-  db.prepare(`
+  const seededProof = db.prepare(`
     INSERT INTO tenancy_proofs (booking_id, property_id, tenant_id, proof_type, original_filename, stored_filename, mime_type, size_bytes, notes, status, admin_remarks, reviewed_by, reviewed_at, submitted_at)
     VALUES (?, ?, ?, 'rental_agreement', 'leave_license_receipt.txt', 'sample-tenancy-proof.txt', 'text/plain', 154, 'Registered agreement receipt for Bhusari Colony 2BHK.', 'verified', 'Agreement verified.', ?, ?, ?)
   `).run(Number(approvedReq1.lastInsertRowid), propertyIds['Bhusari Colony Verified 2BHK'], tenantVerifiedId, adminId, now, now);
 
-  // Seed protected reviews tied strictly to approved bookings
+  // Seed protected reviews tied strictly to approved bookings / tenancy proof
   db.prepare(`
-    INSERT INTO reviews (property_id, tenant_id, booking_id, target_type, rating, title, comment, moderation_status, is_verified_stay, created_at)
-    VALUES (?, ?, ?, 'property', ?, ?, ?, 'published', 1, ?)
+    INSERT INTO reviews (property_id, owner_id, tenant_id, booking_id, tenancy_proof_id, target_type, rating, owner_rating, title, comment, owner_review, moderation_status, is_verified_stay, created_at)
+    VALUES (?, ?, ?, ?, ?, 'property', ?, ?, ?, ?, ?, 'published', 1, ?)
   `).run(
     propertyIds['Bhusari Colony Verified 2BHK'],
+    owner1Id,
     tenantVerifiedId,
     Number(approvedReq1.lastInsertRowid),
+    Number(seededProof.lastInsertRowid),
+    5,
     5,
     'Exact match to photos, super smooth approval',
     'Everything from the sofa to the balcony matched the listing accurately. Document verification saved hours of back-and-forth with brokers.',
+    'Rajesh was responsive, transparent about society rules, and quick with handover documentation.',
     now
   );
 

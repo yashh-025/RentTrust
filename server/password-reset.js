@@ -158,7 +158,7 @@ router.post('/confirm', (req, res) => {
     }
   }
 
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(new_password), user.id);
+  db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(hashPassword(new_password), new Date().toISOString(), user.id);
   createNotification(
     user.id,
     'system',

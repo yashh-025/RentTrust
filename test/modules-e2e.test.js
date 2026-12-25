@@ -195,17 +195,33 @@ test('compact 9-table database schema and full Workflows A-I pass end-to-end', a
 
   const rev = await req(`/api/properties/${pid}/reviews`, {
     method: 'POST', token: tenantToken,
-    body: { target_type: 'property', rating: 5, title: 'Super flat', comment: 'Loved the stay!' },
+    body: {
+      target_type: 'property',
+      rating: 5,
+      owner_rating: 4,
+      title: 'Super flat',
+      comment: 'Loved the stay!',
+      owner_review: 'Cooperative owner and smooth handover.',
+    },
   });
   assert.equal(rev.status, 201);
   assert.equal(rev.body.review.moderation_status, 'pending');
+  assert.equal(rev.body.review.tenancy_proof_id, proofRes.body.proof.id);
+  assert.ok(rev.body.review.owner_id > 0);
+  assert.equal(rev.body.review.owner_rating, 4);
+  assert.equal(rev.body.review.owner_review, 'Cooperative owner and smooth handover.');
   assert.equal((await req(`/api/admin/reviews/${rev.body.review.id}/moderate`, {
     method: 'PATCH', token: adminToken, body: { moderation_status: 'published', admin_note: 'OK' },
   })).status, 200);
-  assert.equal((await req(`/api/properties/${pid}`)).body.reviews.length, 1);
+  const pubReviews = (await req(`/api/properties/${pid}`)).body.reviews;
+  assert.equal(pubReviews.length, 1);
+  assert.equal(pubReviews[0].owner_rating, 4);
+  assert.equal(pubReviews[0].tenancy_proof_id, proofRes.body.proof.id);
 
   // Workflow E: Settings -> Name update, Password change, Email OTP change
-  assert.equal((await req('/api/auth/profile', { method: 'PATCH', token: tenantToken, body: { name: 'Asha Updated', occupation: 'Lead', organization: 'Co', current_address: 'Pune' } })).status, 200);
+  const profUp = await req('/api/auth/profile', { method: 'PATCH', token: tenantToken, body: { name: 'Asha Updated', occupation: 'Lead', organization: 'Co', current_address: 'Pune' } });
+  assert.equal(profUp.status, 200);
+  assert.ok(profUp.body.user.updated_at);
   assert.equal((await req('/api/auth/change-password', { method: 'POST', token: tenantToken, body: { current_password: 'Password@123', new_password: 'Password@123', confirm_password: 'Password@123' } })).status, 400);
   assert.equal((await req('/api/auth/change-password', { method: 'POST', token: tenantToken, body: { current_password: 'Password@123', new_password: 'NewStrong@999', confirm_password: 'NewStrong@999' } })).status, 200);
 

@@ -425,18 +425,32 @@ Pages.dashboard = async function (section = 'verification') {
                 </select>
               </div>
             </div>
-            <div class="field">
-              <label>Rating</label>
-              <select name="rating" class="select" style="max-width:160px;">
-                <option value="5">5 ★ — Excellent</option>
-                <option value="4">4 ★ — Good</option>
-                <option value="3">3 ★ — Average</option>
-                <option value="2">2 ★ — Poor</option>
-                <option value="1">1 ★ — Very Poor</option>
-              </select>
+            <div class="form-grid-2">
+              <div class="field">
+                <label>Property / Primary Rating</label>
+                <select name="rating" class="select">
+                  <option value="5">5 ★ — Excellent</option>
+                  <option value="4">4 ★ — Good</option>
+                  <option value="3">3 ★ — Average</option>
+                  <option value="2">2 ★ — Poor</option>
+                  <option value="1">1 ★ — Very Poor</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Owner Rating <span class="form-hint">(optional)</span></label>
+                <select name="owner_rating" class="select">
+                  <option value="">Skip separate owner rating</option>
+                  <option value="5">5 ★ — Excellent</option>
+                  <option value="4">4 ★ — Good</option>
+                  <option value="3">3 ★ — Average</option>
+                  <option value="2">2 ★ — Poor</option>
+                  <option value="1">1 ★ — Very Poor</option>
+                </select>
+              </div>
             </div>
             <div class="field"><label>Headline</label><input name="title" class="input" placeholder="e.g., Honest owner and accurate photos" required /></div>
-            <div class="field"><label>Comment</label><textarea name="comment" class="textarea" placeholder="Share your experience..." required></textarea></div>
+            <div class="field"><label>Property / Stay Comment</label><textarea name="comment" class="textarea" placeholder="Share your experience..." required></textarea></div>
+            <div class="field"><label>Owner Review <span class="form-hint">(optional)</span></label><input name="owner_review" class="input" placeholder="e.g., Quick handover and transparent rules" /></div>
             <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;">Submit for Moderation</button>
           </form>` : `<div class="callout callout-amber">${Icons.lock(16)}<span>You don't have any eligible stays yet. Get a booking approved or tenancy proof verified to unlock reviews.</span></div>`}
       </div>
@@ -449,8 +463,8 @@ Pages.dashboard = async function (section = 'verification') {
               <tr>
                 <td><a href="#/property/${rv.property_id}" style="font-weight:700;">${esc(rv.property_title)}</a></td>
                 <td>${capFirst(rv.target_type || 'property')}</td>
-                <td style="color:#eab308;white-space:nowrap;">${'★'.repeat(rv.rating)}${'☆'.repeat(5 - rv.rating)}</td>
-                <td><strong>${esc(rv.title)}</strong><div class="form-hint">${esc(rv.comment)}</div></td>
+                <td style="color:#eab308;white-space:nowrap;">${'★'.repeat(rv.rating)}${'☆'.repeat(5 - rv.rating)}${rv.owner_rating ? `<div class="form-hint">Owner: ${rv.owner_rating}★</div>` : ''}</td>
+                <td><strong>${esc(rv.title)}</strong><div class="form-hint">${esc(rv.comment)}</div>${rv.owner_review ? `<div class="form-hint"><strong>Owner:</strong> ${esc(rv.owner_review)}</div>` : ''}</td>
                 <td><span class="badge ${badgeClassForStatus(rv.moderation_status)}">${formatStatusLabel(rv.moderation_status)}</span>${rv.admin_note ? `<div class="form-hint">${esc(rv.admin_note)}</div>` : ''}</td>
                 <td><button type="button" class="btn btn-danger btn-sm" onclick="App.deleteReview(${rv.id})">Delete</button></td>
               </tr>`).join('')}</tbody>
@@ -719,8 +733,8 @@ Pages.owner = async function (section = 'dashboard') {
                 <td><a href="#/property/${r.property_id}" style="font-weight:700;">${esc(r.property_title)}</a></td>
                 <td>${esc(r.tenant_name)}</td>
                 <td>${capFirst(r.target_type || 'property')}</td>
-                <td style="color:#eab308;white-space:nowrap;">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</td>
-                <td><strong>${esc(r.title)}</strong><div class="form-hint">${esc(r.comment)}</div></td>
+                <td style="color:#eab308;white-space:nowrap;">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}${r.owner_rating ? `<div class="form-hint">Owner: ${r.owner_rating}★</div>` : ''}</td>
+                <td><strong>${esc(r.title)}</strong><div class="form-hint">${esc(r.comment)}</div>${r.owner_review ? `<div class="form-hint"><strong>Owner:</strong> ${esc(r.owner_review)}</div>` : ''}</td>
                 <td><span class="badge ${badgeClassForStatus(r.moderation_status)}">${formatStatusLabel(r.moderation_status)}</span></td>
               </tr>`).join('')}</tbody>
           </table></div>` : `<p class="section-sub">No reviews on your properties yet.</p>`}
@@ -984,8 +998,8 @@ Pages.admin = async function () {
               <tr>
                 <td><strong>${esc(r.property_title)}</strong></td>
                 <td>${esc(r.tenant_name)}<div class="form-hint">${capFirst(r.target_type || 'property')}</div></td>
-                <td style="color:#eab308;white-space:nowrap;">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</td>
-                <td><strong>${esc(r.title)}</strong><div class="form-hint">${esc(r.comment)}</div></td>
+                <td style="color:#eab308;white-space:nowrap;">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}${r.owner_rating ? `<div class="form-hint">Owner: ${r.owner_rating}★</div>` : ''}</td>
+                <td><strong>${esc(r.title)}</strong><div class="form-hint">${esc(r.comment)}</div>${r.owner_review ? `<div class="form-hint"><strong>Owner:</strong> ${esc(r.owner_review)}</div>` : ''}</td>
                 <td><span class="badge ${badgeClassForStatus(r.moderation_status)}">${formatStatusLabel(r.moderation_status)}</span></td>
                 <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
                   ${r.moderation_status !== 'published' ? `<button type="button" class="btn btn-mint btn-sm" onclick="App.moderateReview(${r.id}, 'published')">Publish</button>` : ''}

@@ -590,12 +590,13 @@ app.patch('/api/auth/profile', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Full name must be at least 2 characters.' });
   }
   db.prepare(`
-    UPDATE users SET name = ?, occupation = ?, organization = ?, current_address = ? WHERE id = ?
+    UPDATE users SET name = ?, occupation = ?, organization = ?, current_address = ?, updated_at = ? WHERE id = ?
   `).run(
     trimmedName,
     String(occupation || '').trim().slice(0, 120),
     String(organization || '').trim().slice(0, 120),
     String(current_address || '').trim().slice(0, 260),
+    new Date().toISOString(),
     req.user.id
   );
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
@@ -611,7 +612,7 @@ app.post('/api/auth/profile/photo', requireAuth, (req, res, next) => {
 }, (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Select a profile photograph (JPG/PNG/WebP).' });
   const photoUrl = `/uploads/properties/profiles/${req.file.filename}`;
-  db.prepare('UPDATE users SET profile_photo_url = ? WHERE id = ?').run(photoUrl, req.user.id);
+  db.prepare('UPDATE users SET profile_photo_url = ?, updated_at = ? WHERE id = ?').run(photoUrl, new Date().toISOString(), req.user.id);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   logAudit(req.user.id, 'PROFILE_PHOTO_UPDATE', 'user', req.user.id, 'Updated profile photo.');
   res.json({ user: sanitizeUser(updated) });
@@ -683,12 +684,12 @@ app.post('/api/auth/contact-change/confirm', requireAuth, (req, res) => {
     if (db.prepare('SELECT id FROM users WHERE lower(email) = ? AND id != ?').get(newVal.toLowerCase(), req.user.id)) {
       return res.status(409).json({ error: 'That email was claimed by another account.' });
     }
-    db.prepare('UPDATE users SET email = ?, pending_email = NULL, email_verified = 1 WHERE id = ?').run(newVal, req.user.id);
+    db.prepare('UPDATE users SET email = ?, pending_email = NULL, email_verified = 1, updated_at = ? WHERE id = ?').run(newVal, new Date().toISOString(), req.user.id);
   } else {
     if (phoneExists(newVal, req.user.id)) {
       return res.status(409).json({ error: 'That mobile number was claimed by another account.' });
     }
-    db.prepare('UPDATE users SET phone = ?, pending_phone = NULL, phone_verified = 1 WHERE id = ?').run(newVal, req.user.id);
+    db.prepare('UPDATE users SET phone = ?, pending_phone = NULL, phone_verified = 1, updated_at = ? WHERE id = ?').run(newVal, new Date().toISOString(), req.user.id);
   }
 
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
@@ -707,7 +708,7 @@ app.patch('/api/auth/notifications-prefs', requireAuth, (req, res) => {
     payment: incoming.payment !== undefined ? Boolean(incoming.payment) : current.payment,
     system: incoming.system !== undefined ? Boolean(incoming.system) : current.system,
   };
-  db.prepare('UPDATE users SET notification_prefs_json = ? WHERE id = ?').run(JSON.stringify(next), req.user.id);
+  db.prepare('UPDATE users SET notification_prefs_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(next), new Date().toISOString(), req.user.id);
   res.json({ notification_prefs: next });
 });
 
@@ -729,7 +730,7 @@ app.post('/api/auth/change-password', requireAuth, (req, res) => {
   if (current_password === new_password) {
     return res.status(400).json({ error: 'New password must be different from your current password.' });
   }
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(new_password), req.user.id);
+  db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(hashPassword(new_password), new Date().toISOString(), req.user.id);
   createNotification(req.user.id, 'system', 'Password changed', 'Your account password was changed from Settings.');
   logAudit(req.user.id, 'PASSWORD_CHANGE', 'user', req.user.id, 'Account password updated.');
   res.json({ ok: true, message: 'Password updated successfully.' });
@@ -858,7 +859,7 @@ app.get('/api/properties/:id', (req, res) => {
 
   const isAdmin = req.user && req.user.role === 'admin';
   const reviews = db.prepare(`
-    SELECT r.id, r.rating, r.title, r.comment, r.target_type, r.moderation_status, r.admin_note,
+    SELECT r.id, r.owner_id, r.tenancy_proof_id, r.rating, r.owner_rating, r.title, r.comment, r.owner_review, r.target_type, r.moderation_status, r.admin_note,
       r.is_verified_stay, r.created_at, r.tenant_id, u.name AS tenant_name, u.verification_status AS tenant_verification
     FROM reviews r
     JOIN users u ON u.id = r.tenant_id
@@ -1014,14 +1015,33 @@ app.post('/api/properties/:id/reviews', requireRole('tenant'), (req, res) => {
   const ratingNum = Number(req.body?.rating);
   const title = String(req.body?.title || '').trim().slice(0, 120);
   const comment = String(req.body?.comment || '').trim().slice(0, 1200);
+  const hasOwnerRating = req.body?.owner_rating !== undefined && req.body?.owner_rating !== null && String(req.body.owner_rating).trim() !== '';
+  const ownerRatingNum = hasOwnerRating ? Number(req.body.owner_rating) : null;
+  const ownerReview = String(req.body?.owner_review || '').trim().slice(0, 1200) || null;
   if (!Number.isInteger(ratingNum) || ratingNum < 1 || ratingNum > 5) return res.status(400).json({ error: 'Rating must be between 1 and 5 stars.' });
+  if (ownerRatingNum !== null && (!Number.isInteger(ownerRatingNum) || ownerRatingNum < 1 || ownerRatingNum > 5)) {
+    return res.status(400).json({ error: 'Owner rating must be between 1 and 5 stars.' });
+  }
   if (!title || !comment) return res.status(400).json({ error: 'Review title and comment are required.' });
 
   const now = new Date().toISOString();
   const result = db.prepare(`
-    INSERT INTO reviews (property_id, tenant_id, booking_id, target_type, rating, title, comment, moderation_status, is_verified_stay, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 1, ?)
-  `).run(propId, req.user.id, approvedBooking ? approvedBooking.id : null, targetType, ratingNum, title, comment, now);
+    INSERT INTO reviews (property_id, owner_id, tenant_id, booking_id, tenancy_proof_id, target_type, rating, owner_rating, title, comment, owner_review, moderation_status, is_verified_stay, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, ?)
+  `).run(
+    propId,
+    property.owner_id,
+    req.user.id,
+    approvedBooking ? approvedBooking.id : null,
+    verifiedProof ? verifiedProof.id : null,
+    targetType,
+    ratingNum,
+    ownerRatingNum,
+    title,
+    comment,
+    ownerReview,
+    now
+  );
 
   const review = db.prepare(`
     SELECT r.*, u.name AS tenant_name, u.verification_status AS tenant_verification
@@ -1314,7 +1334,7 @@ app.post('/api/subscriptions/upgrade', requireRole('tenant', 'owner'), (req, res
   const txnRef = `TXN-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   const receipt = `RT-REC-${Math.floor(100000 + Math.random() * 900000)}`;
 
-  db.prepare('UPDATE users SET subscription_plan = ? WHERE id = ?').run(targetPlan, req.user.id);
+  db.prepare('UPDATE users SET subscription_plan = ?, updated_at = ? WHERE id = ?').run(targetPlan, now.toISOString(), req.user.id);
   const ins = db.prepare(`
     INSERT INTO subscriptions_payments (user_id, record_type, plan_name, billing_cycle, subscription_status, amount_inr, payment_method, payment_status, transaction_ref, receipt_number, description, valid_until, created_at)
     VALUES (?, 'payment', ?, 'monthly', 'active', ?, ?, 'paid', ?, ?, ?, ?, ?)
@@ -1910,7 +1930,7 @@ app.patch('/api/admin/users/:id/status', requireRole('admin'), (req, res) => {
   const target = db.prepare('SELECT id, name, is_active FROM users WHERE id = ?').get(userId);
   if (!target) return res.status(404).json({ error: 'User not found.' });
   const nextActive = req.body && typeof req.body.is_active === 'boolean' ? (req.body.is_active ? 1 : 0) : (target.is_active ? 0 : 1);
-  db.prepare('UPDATE users SET is_active = ? WHERE id = ?').run(nextActive, userId);
+  db.prepare('UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?').run(nextActive, new Date().toISOString(), userId);
   logAudit(req.user.id, nextActive ? 'USER_ACTIVATE' : 'USER_DEACTIVATE', 'user', userId, `${nextActive ? 'Activated' : 'Deactivated'} user ${target.name}`);
   res.json({ ok: true, is_active: Boolean(nextActive) });
 });

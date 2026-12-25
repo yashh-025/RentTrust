@@ -324,7 +324,7 @@ router.post('/confirm', (req, res) => {
   }
 
   const column = channel === 'email' ? 'email_verified' : 'phone_verified';
-  db.prepare(`UPDATE users SET ${column} = 1 WHERE id = ?`).run(user.id);
+  db.prepare(`UPDATE users SET ${column} = 1, updated_at = ? WHERE id = ?`).run(new Date().toISOString(), user.id);
 
   const verifiedUser = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
   const complete = Boolean(verifiedUser.email_verified && verifiedUser.phone_verified);

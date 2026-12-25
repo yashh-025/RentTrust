@@ -360,9 +360,15 @@ const App = {
       revForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const fd = new FormData(revForm);
+        const ownerRating = fd.get('owner_rating');
         try {
           await API.post(`/api/properties/${Number(revForm.dataset.propertyId)}/reviews`, {
-            target_type: fd.get('target_type') || 'property', rating: Number(fd.get('rating')), title: fd.get('title'), comment: fd.get('comment'),
+            target_type: fd.get('target_type') || 'property',
+            rating: Number(fd.get('rating')),
+            title: fd.get('title'),
+            comment: fd.get('comment'),
+            ...(ownerRating ? { owner_rating: Number(ownerRating) } : {}),
+            ...(fd.get('owner_review') ? { owner_review: String(fd.get('owner_review')) } : {}),
           });
           toast('Review submitted for admin moderation!', 'success');
           await this.render();
@@ -376,12 +382,15 @@ const App = {
       dashRevForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const fd = new FormData(dashRevForm);
+        const ownerRating = fd.get('owner_rating');
         try {
           await API.post(`/api/properties/${Number(fd.get('property_id'))}/reviews`, {
             target_type: fd.get('target_type'),
             rating: Number(fd.get('rating')),
             title: fd.get('title'),
             comment: fd.get('comment'),
+            ...(ownerRating ? { owner_rating: Number(ownerRating) } : {}),
+            ...(fd.get('owner_review') ? { owner_review: String(fd.get('owner_review')) } : {}),
           });
           toast('Review submitted for admin moderation!', 'success');
           await this.render();

@@ -451,6 +451,23 @@ const Pages = {
             <label for="rev-comment">Your experience</label>
             <textarea id="rev-comment" name="comment" class="textarea" placeholder="Share honest details about the flat, water supply, locality, and owner responsiveness." required></textarea>
           </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="rev-owner-rating">Owner Rating <span class="form-hint">(optional)</span></label>
+              <select id="rev-owner-rating" name="owner_rating" class="select">
+                <option value="">Skip separate owner rating</option>
+                <option value="5">5 ★ — Excellent</option>
+                <option value="4">4 ★ — Good</option>
+                <option value="3">3 ★ — Average</option>
+                <option value="2">2 ★ — Poor</option>
+                <option value="1">1 ★ — Very Poor</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="rev-owner-comment">Owner Review <span class="form-hint">(optional)</span></label>
+              <input id="rev-owner-comment" name="owner_review" class="input" placeholder="e.g., Responsive, clear terms" />
+            </div>
+          </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
             <button type="submit" class="btn btn-primary btn-sm">Submit Review for Moderation</button>
             <span class="form-hint">Published after Admin review.</span>
@@ -550,6 +567,7 @@ const Pages = {
                       <div style="margin-bottom:4px;color:#eab308;font-size:0.95rem;">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</div>
                       <div style="font-weight:700;margin-bottom:3px;color:var(--ink-950);">${esc(r.title)}</div>
                       <p style="margin:0;color:var(--ink-600);font-size:0.9rem;">${esc(r.comment)}</p>
+                      ${(r.owner_rating || r.owner_review) ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--surface-50);border:1px solid var(--line-200);font-size:0.84rem;"><strong>Owner rating:</strong> ${r.owner_rating ? `<span style="color:#eab308;">${'★'.repeat(r.owner_rating)}${'☆'.repeat(5 - r.owner_rating)}</span>` : ''}${r.owner_review ? ` — ${esc(r.owner_review)}` : ''}</div>` : ''}
                     </div>`).join('')
                   : `<p class="section-sub" style="padding:12px 0;">No verified reviews posted yet. Reviews unlock once an owner approves a tenant request.</p>`
                 }
