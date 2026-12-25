@@ -1,7 +1,7 @@
 {
   "name": "renttrust-platform",
   "version": "1.0.0",
-  "description": "RentTrust Platform — Verified rental marketplace for Pune (Kothrud, Karve Nagar, Warje) with Node.js, Express, and SQLite backend",
+  "description": "RentTrust Platform — Verified rental marketplace for Pune (Kothrud, Karve Nagar, Warje) with Node.js, Express, and MySQL 8 backend",
   "main": "server/index.js",
   "engines": {
     "node": ">=22"
@@ -10,11 +10,14 @@
     "start": "node --env-file-if-exists=.env server/index.js",
     "dev": "node --env-file-if-exists=.env --watch server/index.js",
     "seed": "node --env-file-if-exists=.env server/seed.js",
-    "test": "node --test"
+    "test": "node --env-file-if-exists=.env --test",
+    "verify:mysql": "node --env-file-if-exists=.env scripts/verify-mysql.js"
   },
   "dependencies": {
+    "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.7",
     "express": "^4.21.2",
-    "multer": "^2.5.0"
+    "multer": "^2.5.0",
+    "mysql2": "^3.11.0"
   }
 }

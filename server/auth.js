@@ -1,4 +1,7 @@
 const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+
+const BCRYPT_ROUNDS = Math.max(10, Math.min(14, Number(process.env.BCRYPT_ROUNDS || 12)));
 
 const TOKEN_SECRET = process.env.RENTTRUST_SECRET || (
   process.env.NODE_ENV === 'production'
@@ -14,19 +17,40 @@ const ENC_KEY = crypto.createHash('sha256').update(`enc:${TOKEN_SECRET}`).digest
 const COOKIE_NAME = 'rt_session';
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
+function isBcryptHash(storedHash) {
+  return typeof storedHash === 'string' && /^\$2[aby]\$\d{2}\$/.test(storedHash);
+}
+
 function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+  return bcrypt.hashSync(String(password), BCRYPT_ROUNDS);
 }
 
 function verifyPassword(password, storedHash) {
-  if (!storedHash || !storedHash.includes(':')) return false;
-  const [salt, originalHex] = storedHash.split(':');
-  const derived = crypto.scryptSync(String(password), salt, 64);
-  const original = Buffer.from(originalHex, 'hex');
-  if (derived.length !== original.length) return false;
-  return crypto.timingSafeEqual(derived, original);
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  if (isBcryptHash(storedHash)) {
+    return bcrypt.compareSync(String(password), storedHash);
+  }
+  // Safely verify legacy SQLite scrypt hashes (salt:hex) so migrated accounts keep working
+  // and get upgraded transparently to bcrypt on successful login.
+  if (!storedHash.includes(':')) return false;
+  try {
+    const [salt, originalHex] = storedHash.split(':');
+    const derived = crypto.scryptSync(String(password), salt, 64);
+    const original = Buffer.from(originalHex, 'hex');
+    if (derived.length !== original.length) return false;
+    return crypto.timingSafeEqual(derived, original);
+  } catch {
+    return false;
+  }
+}
+
+function needsPasswordRehash(storedHash) {
+  if (!isBcryptHash(storedHash)) return true;
+  try {
+    return bcrypt.getRounds(storedHash) < BCRYPT_ROUNDS;
+  } catch {
+    return true;
+  }
 }
 
 function validatePasswordStrength(password) {
@@ -225,6 +249,8 @@ module.exports = {
   DEFAULT_NOTIF_PREFS,
   hashPassword,
   verifyPassword,
+  isBcryptHash,
+  needsPasswordRehash,
   validatePasswordStrength,
   normalizeIndianPhone,
   normalizeVerificationStatus,

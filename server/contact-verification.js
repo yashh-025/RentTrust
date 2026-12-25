@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const express = require('express');
-const { db, logAudit, createNotification, getAuthChallenges, setAuthChallenges } = require('./db');
+const { queryOne, execute, toSqlDate, logAudit, createNotification, getAuthChallenges, setAuthChallenges } = require('./db');
 const {
   sanitizeUser,
   setSessionCookie,
@@ -15,6 +15,10 @@ const RATE_WINDOW_MS = 60 * 60 * 1000;
 const MAX_SENDS_PER_WINDOW = 5;
 const MAX_ATTEMPTS = 5;
 const OTP_SECRET = process.env.RENTTRUST_SECRET || 'renttrust-local-dev-secret-v1';
+
+function asyncRoute(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
 
 function hashCode(purpose, code) {
   return crypto.createHmac('sha256', OTP_SECRET).update(`${purpose}:${code}`).digest('hex');
@@ -188,8 +192,8 @@ async function deliverCode(channel, destination, code) {
 }
 
 // Reusable per-user challenge engine stored compactly in users.auth_challenges_json
-function issueChallenge(userId, bucketKey, destination = '') {
-  const challenges = getAuthChallenges(userId);
+async function issueChallenge(userId, bucketKey, destination = '') {
+  const challenges = await getAuthChallenges(userId);
   const existing = challenges[bucketKey] || null;
   const now = Date.now();
 
@@ -218,19 +222,19 @@ function issueChallenge(userId, bucketKey, destination = '') {
     sent_count: sendsInWindow + 1,
     last_sent_at: sentAt.toISOString(),
   };
-  setAuthChallenges(userId, challenges);
+  await setAuthChallenges(userId, challenges);
   return { ok: true, code };
 }
 
-function verifyChallenge(userId, bucketKey, suppliedCode) {
-  const challenges = getAuthChallenges(userId);
+async function verifyChallenge(userId, bucketKey, suppliedCode) {
+  const challenges = await getAuthChallenges(userId);
   const entry = challenges[bucketKey];
   if (!entry || !entry.code_hash) {
     return { ok: false, status: 400, error: 'Request a verification code first.' };
   }
   if (Date.parse(entry.expires_at) <= Date.now()) {
     delete challenges[bucketKey];
-    setAuthChallenges(userId, challenges);
+    await setAuthChallenges(userId, challenges);
     return { ok: false, status: 400, error: 'That code expired. Request a new one.' };
   }
   if (Number(entry.attempts || 0) >= MAX_ATTEMPTS) {
@@ -242,24 +246,24 @@ function verifyChallenge(userId, bucketKey, suppliedCode) {
   if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) {
     entry.attempts = Number(entry.attempts || 0) + 1;
     challenges[bucketKey] = entry;
-    setAuthChallenges(userId, challenges);
+    await setAuthChallenges(userId, challenges);
     return { ok: false, status: 400, error: 'That verification code is not correct.' };
   }
 
   const destination = entry.destination || '';
   delete challenges[bucketKey];
-  setAuthChallenges(userId, challenges);
+  await setAuthChallenges(userId, challenges);
   return { ok: true, destination };
 }
 
-function getVerificationUser(req, res) {
+async function getVerificationUser(req, res) {
   const payload = verifyToken((req.body || {}).verification_token);
   if (!payload || payload.purpose !== 'contact-verification' || !Number.isInteger(payload.uid)) {
     res.status(401).json({ error: 'Your verification session expired. Please register or log in again.' });
     return null;
   }
 
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.uid);
+  const user = await queryOne('SELECT * FROM users WHERE id = ?', [payload.uid]);
   if (!user) {
     res.status(404).json({ error: 'Account not found.' });
     return null;
@@ -271,8 +275,8 @@ function getVerificationUser(req, res) {
   return user;
 }
 
-router.post('/send', async (req, res) => {
-  const user = getVerificationUser(req, res);
+router.post('/send', asyncRoute(async (req, res) => {
+  const user = await getVerificationUser(req, res);
   if (!user) return;
 
   const channel = (req.body || {}).channel;
@@ -284,7 +288,7 @@ router.post('/send', async (req, res) => {
   }
 
   const destination = channel === 'email' ? user.email : user.phone;
-  const issued = issueChallenge(user.id, `verify_${channel}`, destination);
+  const issued = await issueChallenge(user.id, `verify_${channel}`, destination);
   if (!issued.ok) {
     return res.status(issued.status).json({ error: issued.error });
   }
@@ -304,10 +308,10 @@ router.post('/send', async (req, res) => {
     console.error('Verification code delivery failed:', error.message);
     return res.status(503).json({ error: 'Could not send your verification code. Check the configured delivery service and try again later.' });
   }
-});
+}));
 
-router.post('/confirm', (req, res) => {
-  const user = getVerificationUser(req, res);
+router.post('/confirm', asyncRoute(async (req, res) => {
+  const user = await getVerificationUser(req, res);
   if (!user) return;
 
   const { channel, code } = req.body || {};
@@ -318,17 +322,17 @@ router.post('/confirm', (req, res) => {
     return res.status(409).json({ error: `${channel === 'email' ? 'Email' : 'Phone'} is already verified.` });
   }
 
-  const result = verifyChallenge(user.id, `verify_${channel}`, code);
+  const result = await verifyChallenge(user.id, `verify_${channel}`, code);
   if (!result.ok) {
     return res.status(result.status).json({ error: result.error });
   }
 
   const column = channel === 'email' ? 'email_verified' : 'phone_verified';
-  db.prepare(`UPDATE users SET ${column} = 1, updated_at = ? WHERE id = ?`).run(new Date().toISOString(), user.id);
+  await execute(`UPDATE users SET ${column} = 1, updated_at = ? WHERE id = ?`, [toSqlDate(new Date()), user.id]);
 
-  const verifiedUser = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+  const verifiedUser = await queryOne('SELECT * FROM users WHERE id = ?', [user.id]);
   const complete = Boolean(verifiedUser.email_verified && verifiedUser.phone_verified);
-  logAudit(user.id, `${channel.toUpperCase()}_VERIFY`, 'user', user.id, `${channel} contact verified.`);
+  await logAudit(user.id, `${channel.toUpperCase()}_VERIFY`, 'user', user.id, `${channel} contact verified.`);
 
   if (!complete) {
     return res.json({
@@ -339,7 +343,7 @@ router.post('/confirm', (req, res) => {
     });
   }
 
-  createNotification(
+  await createNotification(
     verifiedUser.id,
     'system',
     'Welcome to RentTrust!',
@@ -354,7 +358,7 @@ router.post('/confirm', (req, res) => {
     user: sanitizeUser(verifiedUser),
     token,
   });
-});
+}));
 
 router.deliverCode = deliverCode;
 router.getPhoneChannel = getPhoneChannel;

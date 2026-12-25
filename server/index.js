@@ -6,7 +6,14 @@ const cookieParser = require('cookie-parser');
 const multer = require('multer');
 
 const {
-  db,
+  query,
+  queryOne,
+  execute,
+  withTransaction,
+  connectAndInit,
+  closeDb,
+  toSqlDate,
+  normalizeError,
   logAudit,
   getRecentAuditLogs,
   createNotification,
@@ -17,6 +24,7 @@ const passwordResetRoutes = require('./password-reset');
 const {
   hashPassword,
   verifyPassword,
+  needsPasswordRehash,
   validatePasswordStrength,
   normalizeIndianPhone,
   encryptSensitive,
@@ -36,10 +44,11 @@ const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const PROFILE_UPLOAD_DIR = path.join(PROP_UPLOAD_DIR, 'profiles');
 if (!fs.existsSync(PROFILE_UPLOAD_DIR)) fs.mkdirSync(PROFILE_UPLOAD_DIR, { recursive: true });
 
-// Auto-seed database on first boot
-seed();
-
 const app = express();
+
+function asyncRoute(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
@@ -128,14 +137,18 @@ const uploadAvatar = multer({
 });
 
 // Session middleware
-function attachUser(req, res, next) {
-  const token = extractToken(req);
-  if (!token) { req.user = null; return next(); }
-  const payload = verifyToken(token);
-  if (!payload || !payload.uid || payload.purpose) { req.user = null; return next(); }
-  const user = db.prepare('SELECT * FROM users WHERE id = ? AND is_active = 1').get(payload.uid);
-  req.user = user || null;
-  next();
+async function attachUser(req, res, next) {
+  try {
+    const token = extractToken(req);
+    if (!token) { req.user = null; return next(); }
+    const payload = verifyToken(token);
+    if (!payload || !payload.uid || payload.purpose) { req.user = null; return next(); }
+    const user = await queryOne('SELECT * FROM users WHERE id = ? AND is_active = 1', [payload.uid]);
+    req.user = user || null;
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 function requireAuth(req, res, next) {
@@ -229,40 +242,39 @@ function safeParseAmenities(jsonStr) {
   }
 }
 
-function findUserByIdentifier(rawIdentifier) {
+async function findUserByIdentifier(rawIdentifier) {
   const value = String(rawIdentifier || '').trim();
   if (!value) return null;
   if (value.includes('@')) {
-    return db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(value.toLowerCase()) || null;
+    return (await queryOne('SELECT * FROM users WHERE LOWER(email) = ?', [value.toLowerCase()])) || null;
   }
   const normalizedPhone = normalizeIndianPhone(value);
   if (!normalizedPhone) return null;
-  const users = db.prepare('SELECT * FROM users').all();
+  const users = await query('SELECT * FROM users');
   return users.find((u) => normalizeIndianPhone(u.phone) === normalizedPhone) || null;
 }
 
-function phoneExists(normalizedPhone, excludeUserId = null) {
-  const users = db.prepare('SELECT id, phone FROM users').all();
+async function phoneExists(normalizedPhone, excludeUserId = null) {
+  const users = await query('SELECT id, phone FROM users');
   return users.some((u) => u.id !== excludeUserId && normalizeIndianPhone(u.phone) === normalizedPhone);
 }
 
-function getSavedSet(userId) {
+async function getSavedSet(userId) {
   if (!userId) return new Set();
-  return new Set(db.prepare('SELECT property_id FROM favourites WHERE user_id = ?').all(userId).map((r) => r.property_id));
+  const rows = await query('SELECT property_id FROM favourites WHERE user_id = ?', [userId]);
+  return new Set(rows.map((r) => r.property_id));
 }
 
-function getApprovedPropertySet(userId) {
+async function getApprovedPropertySet(userId) {
   if (!userId) return new Set();
-  return new Set(
-    db.prepare("SELECT property_id FROM bookings WHERE tenant_id = ? AND status = 'approved'").all(userId).map((r) => r.property_id)
-  );
+  const rows = await query("SELECT property_id FROM bookings WHERE tenant_id = ? AND status = 'approved'", [userId]);
+  return new Set(rows.map((r) => r.property_id));
 }
 
-function getVerifiedProofPropertySet(userId) {
+async function getVerifiedProofPropertySet(userId) {
   if (!userId) return new Set();
-  return new Set(
-    db.prepare("SELECT property_id FROM tenancy_proofs WHERE tenant_id = ? AND status = 'verified'").all(userId).map((r) => r.property_id)
-  );
+  const rows = await query("SELECT property_id FROM tenancy_proofs WHERE tenant_id = ? AND status = 'verified'", [userId]);
+  return new Set(rows.map((r) => r.property_id));
 }
 
 function formatProperty(row, viewer, savedSet = new Set(), approvedPropertySet = new Set()) {
@@ -310,20 +322,22 @@ function formatProperty(row, viewer, savedSet = new Set(), approvedPropertySet =
   };
 }
 
-function slugifyUnique(title) {
+async function slugifyUnique(title) {
   const base = String(title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'listing';
   let slug = base;
   let counter = 1;
-  while (db.prepare('SELECT id FROM properties WHERE slug = ?').get(slug)) {
+  while (await queryOne('SELECT id FROM properties WHERE slug = ?', [slug])) {
     counter += 1;
     slug = `${base}-${counter}`;
   }
   return slug;
 }
 
-function notifyAdmins(type, title, message, link = '#/admin') {
-  const admins = db.prepare("SELECT id FROM users WHERE role = 'admin' AND is_active = 1").all();
-  for (const a of admins) createNotification(a.id, type, title, message, link);
+async function notifyAdmins(type, title, message, link = '#/admin') {
+  const admins = await query("SELECT id FROM users WHERE role = 'admin' AND is_active = 1");
+  for (const a of admins) {
+    await createNotification(a.id, type, title, message, link);
+  }
 }
 
 function formatVerificationRow(row) {
@@ -379,33 +393,63 @@ function safeStreamFile(res, dir, filename, mimeType, downloadName) {
 // =======================
 // Health & Stats
 // =======================
-app.get('/api/health', (_, res) => {
-  res.json({ ok: true, service: 'renttrust-platform', timestamp: new Date().toISOString() });
-});
+app.get('/api/health', asyncRoute(async (_, res) => {
+  try {
+    const ping = await queryOne('SELECT 1 AS ok, DATABASE() AS db_name, VERSION() AS version');
+    return res.json({
+      ok: true,
+      service: 'renttrust-platform',
+      database: 'mysql',
+      db_name: ping.db_name,
+      db_version: ping.version,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    return res.status(503).json({
+      ok: false,
+      service: 'renttrust-platform',
+      database: 'mysql',
+      error: normalizeError(err),
+      timestamp: new Date().toISOString(),
+    });
+  }
+}));
 
-app.get('/api/stats', (_, res) => {
-  const totalProperties = db.prepare('SELECT COUNT(*) AS c FROM properties').get().c;
-  const sampleCount = db.prepare("SELECT COUNT(*) AS c FROM properties WHERE verification_tier = 'sample'").get().c;
-  const verifiedCount = db.prepare("SELECT COUNT(*) AS c FROM properties WHERE verification_tier = 'verified'").get().c;
-  const availableCount = db.prepare("SELECT COUNT(*) AS c FROM properties WHERE availability = 'Available'").get().c;
-  const verifiedTenants = db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'tenant' AND verification_status = 'verified'").get().c;
-  const verifiedOwners = db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'owner' AND verification_status = 'verified'").get().c;
-  const approvedBookings = db.prepare("SELECT COUNT(*) AS c FROM bookings WHERE status = 'approved'").get().c;
-  const reviewCount = db.prepare("SELECT COUNT(*) AS c FROM reviews WHERE moderation_status = 'published'").get().c;
-  const localities = db.prepare('SELECT locality, COUNT(*) AS count FROM properties GROUP BY locality ORDER BY count DESC').all();
+app.get('/api/stats', asyncRoute(async (_, res) => {
+  const [
+    totalPropertiesRow,
+    sampleCountRow,
+    verifiedCountRow,
+    availableCountRow,
+    verifiedTenantsRow,
+    verifiedOwnersRow,
+    approvedBookingsRow,
+    reviewCountRow,
+    localities,
+  ] = await Promise.all([
+    queryOne('SELECT COUNT(*) AS c FROM properties'),
+    queryOne("SELECT COUNT(*) AS c FROM properties WHERE verification_tier = 'sample'"),
+    queryOne("SELECT COUNT(*) AS c FROM properties WHERE verification_tier = 'verified'"),
+    queryOne("SELECT COUNT(*) AS c FROM properties WHERE availability = 'Available'"),
+    queryOne("SELECT COUNT(*) AS c FROM users WHERE role = 'tenant' AND verification_status = 'verified'"),
+    queryOne("SELECT COUNT(*) AS c FROM users WHERE role = 'owner' AND verification_status = 'verified'"),
+    queryOne("SELECT COUNT(*) AS c FROM bookings WHERE status = 'approved'"),
+    queryOne("SELECT COUNT(*) AS c FROM reviews WHERE moderation_status = 'published'"),
+    query('SELECT locality, COUNT(*) AS count FROM properties GROUP BY locality ORDER BY count DESC'),
+  ]);
 
   res.json({
-    total_properties: totalProperties,
-    sample_listings: sampleCount,
-    verified_listings: verifiedCount,
-    available_listings: availableCount,
-    verified_tenants: verifiedTenants,
-    verified_owners: verifiedOwners,
-    approved_requests: approvedBookings,
-    protected_reviews: reviewCount,
+    total_properties: Number(totalPropertiesRow.c),
+    sample_listings: Number(sampleCountRow.c),
+    verified_listings: Number(verifiedCountRow.c),
+    available_listings: Number(availableCountRow.c),
+    verified_tenants: Number(verifiedTenantsRow.c),
+    verified_owners: Number(verifiedOwnersRow.c),
+    approved_requests: Number(approvedBookingsRow.c),
+    protected_reviews: Number(reviewCountRow.c),
     localities,
   });
-});
+}));
 
 app.get('/api/plans', (req, res) => {
   const role = req.user ? req.user.role : (req.query.role === 'owner' ? 'owner' : 'tenant');
@@ -419,7 +463,7 @@ app.get('/api/plans', (req, res) => {
 // =======================
 // Auth Routes (Strict Role Separation + Email/Mobile Login)
 // =======================
-app.post('/api/auth/register', (req, res) => {
+app.post('/api/auth/register', asyncRoute(async (req, res) => {
   const { name, email, phone, password, confirm_password, role, occupation } = req.body || {};
 
   if (!name || String(name).trim().length < 2) {
@@ -453,32 +497,34 @@ app.post('/api/auth/register', (req, res) => {
   }
 
   const normalizedEmail = String(email).trim().toLowerCase();
-  if (db.prepare('SELECT id FROM users WHERE lower(email) = ?').get(normalizedEmail)) {
+  if (await queryOne('SELECT id FROM users WHERE LOWER(email) = ?', [normalizedEmail])) {
     return res.status(409).json({ error: 'An account with this email already exists.' });
   }
-  if (phoneExists(normalizedPhone)) {
+  if (await phoneExists(normalizedPhone)) {
     return res.status(409).json({ error: 'An account with this mobile number already exists.' });
   }
 
-  const now = new Date().toISOString();
-  const result = db.prepare(`
-    INSERT INTO users (
+  const now = toSqlDate(new Date());
+  const result = await execute(
+    `INSERT INTO users (
       name, email, phone, password_hash, role, verification_status, verification_note,
-      occupation, notification_prefs_json, email_verified, phone_verified, is_active, created_at
-    ) VALUES (?, ?, ?, ?, ?, 'not_verified', '', ?, ?, 0, 0, 1, ?)
-  `).run(
-    String(name).trim(),
-    normalizedEmail,
-    normalizedPhone,
-    hashPassword(password),
-    chosenRole,
-    String(occupation || '').trim(),
-    JSON.stringify(DEFAULT_NOTIF_PREFS),
-    now
+      occupation, notification_prefs_json, auth_challenges_json, email_verified, phone_verified, is_active, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, 'not_verified', '', ?, ?, '{}', 0, 0, 1, ?, ?)`,
+    [
+      String(name).trim(),
+      normalizedEmail,
+      normalizedPhone,
+      hashPassword(password),
+      chosenRole,
+      String(occupation || '').trim(),
+      JSON.stringify(DEFAULT_NOTIF_PREFS),
+      now,
+      now,
+    ]
   );
 
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(result.lastInsertRowid));
-  logAudit(user.id, 'USER_REGISTER', 'user', user.id, `New ${chosenRole} account created: ${normalizedEmail}`);
+  const user = await queryOne('SELECT * FROM users WHERE id = ?', [Number(result.insertId)]);
+  await logAudit(user.id, 'USER_REGISTER', 'user', user.id, `New ${chosenRole} account created: ${normalizedEmail}`);
 
   const verificationToken = signToken(
     { uid: user.id, role: user.role, purpose: 'contact-verification' },
@@ -489,19 +535,19 @@ app.post('/api/auth/register', (req, res) => {
     verification_token: verificationToken,
     user: sanitizeUser(user),
   });
-});
+}));
 
 app.use('/api/auth/verify', contactVerificationRoutes);
 app.use('/api/auth/forgot-password', passwordResetRoutes);
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', asyncRoute(async (req, res) => {
   const { identifier, email, phone, password, expected_role } = req.body || {};
   const loginId = String(identifier || email || phone || '').trim();
   if (!loginId || !password) {
     return res.status(400).json({ error: 'Email or mobile number and password are required.' });
   }
 
-  const user = findUserByIdentifier(loginId);
+  const user = await findUserByIdentifier(loginId);
   if (!user || !verifyPassword(password, user.password_hash)) {
     return res.status(401).json({ error: 'Invalid credentials. Check your email/mobile and password.' });
   }
@@ -538,19 +584,23 @@ app.post('/api/auth/login', (req, res) => {
     });
   }
 
+  if (needsPasswordRehash(user.password_hash)) {
+    await execute('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', [hashPassword(password), toSqlDate(new Date()), user.id]);
+  }
+
   const token = signToken({ uid: user.id, role: user.role });
   setSessionCookie(res, token);
-  logAudit(user.id, 'USER_LOGIN', 'user', user.id, `${user.role} signed in`);
+  await logAudit(user.id, 'USER_LOGIN', 'user', user.id, `${user.role} signed in`);
   res.json({ user: sanitizeUser(user), token });
-});
+}));
 
-app.post('/api/auth/admin-login', (req, res) => {
+app.post('/api/auth/admin-login', asyncRoute(async (req, res) => {
   const { identifier, email, phone, password } = req.body || {};
   const loginId = String(identifier || email || phone || '').trim();
   if (!loginId || !password) {
     return res.status(400).json({ error: 'Administrator email/mobile and password are required.' });
   }
-  const user = findUserByIdentifier(loginId);
+  const user = await findUserByIdentifier(loginId);
   if (!user || user.role !== 'admin' || !verifyPassword(password, user.password_hash)) {
     return res.status(401).json({ error: 'Invalid administrator credentials.' });
   }
@@ -558,68 +608,75 @@ app.post('/api/auth/admin-login', (req, res) => {
     return res.status(403).json({ error: 'This administrator account is disabled.' });
   }
 
+  if (needsPasswordRehash(user.password_hash)) {
+    await execute('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', [hashPassword(password), toSqlDate(new Date()), user.id]);
+  }
+
   const token = signToken({ uid: user.id, role: user.role });
   setSessionCookie(res, token);
-  logAudit(user.id, 'ADMIN_LOGIN', 'user', user.id, 'Administrator signed in via restricted portal.');
+  await logAudit(user.id, 'ADMIN_LOGIN', 'user', user.id, 'Administrator signed in via restricted portal.');
   res.json({ user: sanitizeUser(user), token });
-});
+}));
 
 app.post('/api/auth/logout', (_, res) => {
   clearSessionCookie(res);
   res.json({ ok: true });
 });
 
-app.get('/api/auth/me', (req, res) => {
+app.get('/api/auth/me', asyncRoute(async (req, res) => {
   if (!req.user) return res.json({ user: null, saved_ids: [], unread_notifications: 0 });
-  const savedSet = getSavedSet(req.user.id);
-  const unread = db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0').get(req.user.id).c;
-  const latestDoc = db.prepare('SELECT * FROM verifications WHERE user_id = ? ORDER BY id DESC LIMIT 1').get(req.user.id);
+  const [savedSet, unreadRow, latestDoc] = await Promise.all([
+    getSavedSet(req.user.id),
+    queryOne('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0', [req.user.id]),
+    queryOne('SELECT * FROM verifications WHERE user_id = ? ORDER BY id DESC LIMIT 1', [req.user.id]),
+  ]);
   res.json({
     user: sanitizeUser(req.user),
     saved_ids: Array.from(savedSet),
-    unread_notifications: unread,
+    unread_notifications: Number(unreadRow.c),
     latest_document: latestDoc ? formatVerificationRow(latestDoc) : null,
   });
-});
+}));
 
 // Profile & Settings
-app.patch('/api/auth/profile', requireAuth, (req, res) => {
+app.patch('/api/auth/profile', requireAuth, asyncRoute(async (req, res) => {
   const { name, occupation, organization, current_address } = req.body || {};
   const trimmedName = String(name || '').trim();
   if (!trimmedName || trimmedName.length < 2) {
     return res.status(400).json({ error: 'Full name must be at least 2 characters.' });
   }
-  db.prepare(`
-    UPDATE users SET name = ?, occupation = ?, organization = ?, current_address = ?, updated_at = ? WHERE id = ?
-  `).run(
-    trimmedName,
-    String(occupation || '').trim().slice(0, 120),
-    String(organization || '').trim().slice(0, 120),
-    String(current_address || '').trim().slice(0, 260),
-    new Date().toISOString(),
-    req.user.id
+  await execute(
+    'UPDATE users SET name = ?, occupation = ?, organization = ?, current_address = ?, updated_at = ? WHERE id = ?',
+    [
+      trimmedName,
+      String(occupation || '').trim().slice(0, 120),
+      String(organization || '').trim().slice(0, 120),
+      String(current_address || '').trim().slice(0, 260),
+      toSqlDate(new Date()),
+      req.user.id,
+    ]
   );
-  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
-  logAudit(req.user.id, 'PROFILE_UPDATE', 'user', req.user.id, 'Updated profile details.');
+  const updated = await queryOne('SELECT * FROM users WHERE id = ?', [req.user.id]);
+  await logAudit(req.user.id, 'PROFILE_UPDATE', 'user', req.user.id, 'Updated profile details.');
   res.json({ user: sanitizeUser(updated) });
-});
+}));
 
 app.post('/api/auth/profile/photo', requireAuth, (req, res, next) => {
   uploadAvatar.single('photo')(req, res, (err) => {
     if (err) return res.status(400).json({ error: err.message });
     next();
   });
-}, (req, res) => {
+}, asyncRoute(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Select a profile photograph (JPG/PNG/WebP).' });
   const photoUrl = `/uploads/properties/profiles/${req.file.filename}`;
-  db.prepare('UPDATE users SET profile_photo_url = ?, updated_at = ? WHERE id = ?').run(photoUrl, new Date().toISOString(), req.user.id);
-  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
-  logAudit(req.user.id, 'PROFILE_PHOTO_UPDATE', 'user', req.user.id, 'Updated profile photo.');
+  await execute('UPDATE users SET profile_photo_url = ?, updated_at = ? WHERE id = ?', [photoUrl, toSqlDate(new Date()), req.user.id]);
+  const updated = await queryOne('SELECT * FROM users WHERE id = ?', [req.user.id]);
+  await logAudit(req.user.id, 'PROFILE_PHOTO_UPDATE', 'user', req.user.id, 'Updated profile photo.');
   res.json({ user: sanitizeUser(updated) });
-});
+}));
 
 // Email / Mobile change with mandatory OTP re-verification
-app.post('/api/auth/contact-change/send', requireAuth, async (req, res) => {
+app.post('/api/auth/contact-change/send', requireAuth, asyncRoute(async (req, res) => {
   const { channel, value } = req.body || {};
   if (!['email', 'phone'].includes(channel)) {
     return res.status(400).json({ error: 'Choose email or phone to update.' });
@@ -634,9 +691,9 @@ app.post('/api/auth/contact-change/send', requireAuth, async (req, res) => {
     if (normalized === req.user.email.toLowerCase()) {
       return res.status(400).json({ error: 'That is already your registered email address.' });
     }
-    const existing = db.prepare('SELECT id FROM users WHERE lower(email) = ? AND id != ?').get(normalized, req.user.id);
+    const existing = await queryOne('SELECT id FROM users WHERE LOWER(email) = ? AND id != ?', [normalized, req.user.id]);
     if (existing) return res.status(409).json({ error: 'That email address is already registered.' });
-    db.prepare('UPDATE users SET pending_email = ? WHERE id = ?').run(normalized, req.user.id);
+    await execute('UPDATE users SET pending_email = ?, updated_at = ? WHERE id = ?', [normalized, toSqlDate(new Date()), req.user.id]);
   } else {
     normalized = normalizeIndianPhone(value);
     if (!normalized) {
@@ -645,13 +702,13 @@ app.post('/api/auth/contact-change/send', requireAuth, async (req, res) => {
     if (normalized === normalizeIndianPhone(req.user.phone)) {
       return res.status(400).json({ error: 'That is already your registered mobile number.' });
     }
-    if (phoneExists(normalized, req.user.id)) {
+    if (await phoneExists(normalized, req.user.id)) {
       return res.status(409).json({ error: 'That mobile number is already registered.' });
     }
-    db.prepare('UPDATE users SET pending_phone = ? WHERE id = ?').run(normalized, req.user.id);
+    await execute('UPDATE users SET pending_phone = ?, updated_at = ? WHERE id = ?', [normalized, toSqlDate(new Date()), req.user.id]);
   }
 
-  const issued = contactVerificationRoutes.issueChallenge(req.user.id, `change_${channel}`, normalized);
+  const issued = await contactVerificationRoutes.issueChallenge(req.user.id, `change_${channel}`, normalized);
   if (!issued.ok) return res.status(issued.status).json({ error: issued.error });
 
   try {
@@ -667,38 +724,38 @@ app.post('/api/auth/contact-change/send', requireAuth, async (req, res) => {
     console.error('Contact change delivery failed:', error.message);
     return res.status(503).json({ error: 'Could not send verification code. Check delivery configuration.' });
   }
-});
+}));
 
-app.post('/api/auth/contact-change/confirm', requireAuth, (req, res) => {
+app.post('/api/auth/contact-change/confirm', requireAuth, asyncRoute(async (req, res) => {
   const { channel, code } = req.body || {};
   if (!['email', 'phone'].includes(channel) || !/^\d{6}$/.test(String(code || ''))) {
     return res.status(400).json({ error: 'Enter the 6-digit verification code.' });
   }
-  const result = contactVerificationRoutes.verifyChallenge(req.user.id, `change_${channel}`, code);
+  const result = await contactVerificationRoutes.verifyChallenge(req.user.id, `change_${channel}`, code);
   if (!result.ok) return res.status(result.status).json({ error: result.error });
 
   const newVal = result.destination;
   if (!newVal) return res.status(400).json({ error: 'No pending contact change found.' });
 
   if (channel === 'email') {
-    if (db.prepare('SELECT id FROM users WHERE lower(email) = ? AND id != ?').get(newVal.toLowerCase(), req.user.id)) {
+    if (await queryOne('SELECT id FROM users WHERE LOWER(email) = ? AND id != ?', [newVal.toLowerCase(), req.user.id])) {
       return res.status(409).json({ error: 'That email was claimed by another account.' });
     }
-    db.prepare('UPDATE users SET email = ?, pending_email = NULL, email_verified = 1, updated_at = ? WHERE id = ?').run(newVal, new Date().toISOString(), req.user.id);
+    await execute('UPDATE users SET email = ?, pending_email = NULL, email_verified = 1, updated_at = ? WHERE id = ?', [newVal, toSqlDate(new Date()), req.user.id]);
   } else {
-    if (phoneExists(newVal, req.user.id)) {
+    if (await phoneExists(newVal, req.user.id)) {
       return res.status(409).json({ error: 'That mobile number was claimed by another account.' });
     }
-    db.prepare('UPDATE users SET phone = ?, pending_phone = NULL, phone_verified = 1, updated_at = ? WHERE id = ?').run(newVal, new Date().toISOString(), req.user.id);
+    await execute('UPDATE users SET phone = ?, pending_phone = NULL, phone_verified = 1, updated_at = ? WHERE id = ?', [newVal, toSqlDate(new Date()), req.user.id]);
   }
 
-  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
-  createNotification(req.user.id, 'system', `${channel === 'email' ? 'Email' : 'Mobile number'} updated`, `Your verified ${channel} was updated to ${newVal}.`);
-  logAudit(req.user.id, `CONTACT_CHANGE_${channel.toUpperCase()}`, 'user', req.user.id, `Updated verified ${channel}.`);
+  const updated = await queryOne('SELECT * FROM users WHERE id = ?', [req.user.id]);
+  await createNotification(req.user.id, 'system', `${channel === 'email' ? 'Email' : 'Mobile number'} updated`, `Your verified ${channel} was updated to ${newVal}.`);
+  await logAudit(req.user.id, `CONTACT_CHANGE_${channel.toUpperCase()}`, 'user', req.user.id, `Updated verified ${channel}.`);
   res.json({ user: sanitizeUser(updated), message: `${channel === 'email' ? 'Email address' : 'Mobile number'} verified and updated!` });
-});
+}));
 
-app.patch('/api/auth/notifications-prefs', requireAuth, (req, res) => {
+app.patch('/api/auth/notifications-prefs', requireAuth, asyncRoute(async (req, res) => {
   const incoming = req.body && typeof req.body === 'object' ? req.body : {};
   const current = parseNotifPrefs(req.user.notification_prefs_json);
   const next = {
@@ -708,11 +765,11 @@ app.patch('/api/auth/notifications-prefs', requireAuth, (req, res) => {
     payment: incoming.payment !== undefined ? Boolean(incoming.payment) : current.payment,
     system: incoming.system !== undefined ? Boolean(incoming.system) : current.system,
   };
-  db.prepare('UPDATE users SET notification_prefs_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(next), new Date().toISOString(), req.user.id);
+  await execute('UPDATE users SET notification_prefs_json = ?, updated_at = ? WHERE id = ?', [JSON.stringify(next), toSqlDate(new Date()), req.user.id]);
   res.json({ notification_prefs: next });
-});
+}));
 
-app.post('/api/auth/change-password', requireAuth, (req, res) => {
+app.post('/api/auth/change-password', requireAuth, asyncRoute(async (req, res) => {
   const { current_password, new_password, confirm_password } = req.body || {};
   if (typeof current_password !== 'string' || !current_password) {
     return res.status(400).json({ error: 'Current password is required.' });
@@ -730,13 +787,13 @@ app.post('/api/auth/change-password', requireAuth, (req, res) => {
   if (current_password === new_password) {
     return res.status(400).json({ error: 'New password must be different from your current password.' });
   }
-  db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(hashPassword(new_password), new Date().toISOString(), req.user.id);
-  createNotification(req.user.id, 'system', 'Password changed', 'Your account password was changed from Settings.');
-  logAudit(req.user.id, 'PASSWORD_CHANGE', 'user', req.user.id, 'Account password updated.');
+  await execute('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', [hashPassword(new_password), toSqlDate(new Date()), req.user.id]);
+  await createNotification(req.user.id, 'system', 'Password changed', 'Your account password was changed from Settings.');
+  await logAudit(req.user.id, 'PASSWORD_CHANGE', 'user', req.user.id, 'Account password updated.');
   res.json({ ok: true, message: 'Password updated successfully.' });
-});
+}));
 
-app.delete('/api/auth/account', requireAuth, (req, res) => {
+app.delete('/api/auth/account', requireAuth, asyncRoute(async (req, res) => {
   if (!['tenant', 'owner'].includes(req.user.role)) {
     return res.status(403).json({ error: 'Only tenant and owner accounts can be deleted here.' });
   }
@@ -751,17 +808,20 @@ app.delete('/api/auth/account', requireAuth, (req, res) => {
     return res.status(401).json({ error: 'The password you entered is incorrect.' });
   }
 
-  const verifFiles = db.prepare('SELECT stored_filename, profile_photo_filename, selfie_filename, address_proof_filename, ownership_doc_filename, authorization_doc_filename FROM verifications WHERE user_id = ?').all(req.user.id);
-  const proofFiles = db.prepare('SELECT stored_filename FROM tenancy_proofs WHERE tenant_id = ?').all(req.user.id);
-  const propFiles = req.user.role === 'owner'
-    ? db.prepare('SELECT image_url FROM properties WHERE owner_id = ?').all(req.user.id)
-      .map((r) => r.image_url.startsWith('/uploads/properties/') ? r.image_url.slice('/uploads/properties/'.length) : null)
-      .filter(Boolean)
-    : [];
-
-  logAudit(req.user.id, 'ACCOUNT_DELETE', 'user', req.user.id, `${req.user.role} permanently deleted their account.`);
-  const result = db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
-  if (!result.changes) return res.status(404).json({ error: 'Account not found.' });
+  await logAudit(req.user.id, 'ACCOUNT_DELETE', 'user', req.user.id, `${req.user.role} permanently deleted their account.`);
+  const { verifFiles, proofFiles, propFiles, deleted } = await withTransaction(async (tx) => {
+    const vFiles = await tx.query('SELECT stored_filename, profile_photo_filename, selfie_filename, address_proof_filename, ownership_doc_filename, authorization_doc_filename FROM verifications WHERE user_id = ?', [req.user.id]);
+    const pFiles = await tx.query('SELECT stored_filename FROM tenancy_proofs WHERE tenant_id = ?', [req.user.id]);
+    const rawProps = req.user.role === 'owner'
+      ? await tx.query('SELECT image_url FROM properties WHERE owner_id = ?', [req.user.id])
+      : [];
+    const prFiles = rawProps
+      .map((r) => r.image_url && r.image_url.startsWith('/uploads/properties/') ? r.image_url.slice('/uploads/properties/'.length) : null)
+      .filter(Boolean);
+    const delRes = await tx.execute('DELETE FROM users WHERE id = ?', [req.user.id]);
+    return { verifFiles: vFiles, proofFiles: pFiles, propFiles: prFiles, deleted: delRes.affectedRows };
+  });
+  if (!deleted) return res.status(404).json({ error: 'Account not found.' });
 
   const docList = [];
   for (const v of verifFiles) {
@@ -779,12 +839,12 @@ app.delete('/api/auth/account', requireAuth, (req, res) => {
 
   clearSessionCookie(res);
   res.json({ ok: true });
-});
+}));
 
 // =======================
 // Properties & Favourites
 // =======================
-app.get('/api/properties', (req, res) => {
+app.get('/api/properties', asyncRoute(async (req, res) => {
   const { q, locality, category, property_type, furnishing, availability, tier, min_rent, max_rent, sort, limit } = req.query;
   const conditions = [];
   const params = [];
@@ -821,7 +881,8 @@ app.get('/api/properties', (req, res) => {
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const limitNum = limit ? Math.min(Math.max(Number(limit) || 50, 1), 100) : 100;
 
-  const rows = db.prepare(`
+  const safeLimit = Math.min(Math.max(Number.parseInt(limitNum, 10) || 50, 1), 100);
+  const rows = await query(`
     SELECT p.*, u.name AS owner_name, u.phone AS owner_phone, u.email AS owner_email,
       AVG(CASE WHEN r.moderation_status = 'published' THEN r.rating END) AS avg_rating,
       COUNT(DISTINCT CASE WHEN r.moderation_status = 'published' THEN r.id END) AS review_count
@@ -829,19 +890,21 @@ app.get('/api/properties', (req, res) => {
     LEFT JOIN users u ON u.id = p.owner_id
     LEFT JOIN reviews r ON r.property_id = p.id
     ${whereClause}
-    GROUP BY p.id
+    GROUP BY p.id, u.name, u.phone, u.email
     ${orderBy}
-    LIMIT ?
-  `).all(...params, limitNum);
+    LIMIT ${safeLimit}
+  `, params);
 
-  const savedSet = getSavedSet(req.user ? req.user.id : null);
-  const approvedSet = getApprovedPropertySet(req.user ? req.user.id : null);
+  const [savedSet, approvedSet] = await Promise.all([
+    getSavedSet(req.user ? req.user.id : null),
+    getApprovedPropertySet(req.user ? req.user.id : null),
+  ]);
   res.json({ properties: rows.map((row) => formatProperty(row, req.user, savedSet, approvedSet)), total: rows.length });
-});
+}));
 
-app.get('/api/properties/:id', (req, res) => {
+app.get('/api/properties/:id', asyncRoute(async (req, res) => {
   const propId = Number(req.params.id);
-  const row = db.prepare(`
+  const row = await queryOne(`
     SELECT p.*, u.name AS owner_name, u.phone AS owner_phone, u.email AS owner_email,
       AVG(CASE WHEN r.moderation_status = 'published' THEN r.rating END) AS avg_rating,
       COUNT(DISTINCT CASE WHEN r.moderation_status = 'published' THEN r.id END) AS review_count
@@ -849,23 +912,25 @@ app.get('/api/properties/:id', (req, res) => {
     LEFT JOIN users u ON u.id = p.owner_id
     LEFT JOIN reviews r ON r.property_id = p.id
     WHERE p.id = ?
-    GROUP BY p.id
-  `).get(propId);
+    GROUP BY p.id, u.name, u.phone, u.email
+  `, [propId]);
   if (!row) return res.status(404).json({ error: 'Property listing not found.' });
 
-  const savedSet = getSavedSet(req.user ? req.user.id : null);
-  const approvedSet = getApprovedPropertySet(req.user ? req.user.id : null);
-  const proofSet = getVerifiedProofPropertySet(req.user ? req.user.id : null);
+  const [savedSet, approvedSet, proofSet] = await Promise.all([
+    getSavedSet(req.user ? req.user.id : null),
+    getApprovedPropertySet(req.user ? req.user.id : null),
+    getVerifiedProofPropertySet(req.user ? req.user.id : null),
+  ]);
 
   const isAdmin = req.user && req.user.role === 'admin';
-  const reviews = db.prepare(`
+  const reviews = await query(`
     SELECT r.id, r.owner_id, r.tenancy_proof_id, r.rating, r.owner_rating, r.title, r.comment, r.owner_review, r.target_type, r.moderation_status, r.admin_note,
       r.is_verified_stay, r.created_at, r.tenant_id, u.name AS tenant_name, u.verification_status AS tenant_verification
     FROM reviews r
     JOIN users u ON u.id = r.tenant_id
     WHERE r.property_id = ? AND (r.moderation_status = 'published' ${isAdmin ? 'OR 1=1' : ''} ${req.user ? 'OR r.tenant_id = ?' : ''})
     ORDER BY r.created_at DESC
-  `).all(...(req.user ? [propId, req.user.id] : [propId]));
+  `, req.user ? [propId, req.user.id] : [propId]);
 
   let myRequest = null;
   let myReview = null;
@@ -874,8 +939,8 @@ app.get('/api/properties/:id', (req, res) => {
   let requestBlockReason = '';
 
   if (req.user) {
-    myRequest = db.prepare('SELECT * FROM bookings WHERE property_id = ? AND tenant_id = ? ORDER BY id DESC LIMIT 1').get(propId, req.user.id);
-    myReview = db.prepare("SELECT * FROM reviews WHERE property_id = ? AND tenant_id = ? AND target_type = 'property'").get(propId, req.user.id);
+    myRequest = await queryOne('SELECT * FROM bookings WHERE property_id = ? AND tenant_id = ? ORDER BY id DESC LIMIT 1', [propId, req.user.id]);
+    myReview = await queryOne("SELECT * FROM reviews WHERE property_id = ? AND tenant_id = ? AND target_type = 'property'", [propId, req.user.id]);
 
     if (req.user.role === 'tenant') {
       const eligibleForReview = (myRequest && myRequest.status === 'approved') || proofSet.has(propId);
@@ -901,7 +966,7 @@ app.get('/api/properties/:id', (req, res) => {
       : 'Log in via Tenant Login to save this home or request a visit.';
   }
 
-  const similarRows = db.prepare(`
+  const similarRows = await query(`
     SELECT p.*, u.name AS owner_name,
       AVG(CASE WHEN r.moderation_status = 'published' THEN r.rating END) AS avg_rating,
       COUNT(DISTINCT CASE WHEN r.moderation_status = 'published' THEN r.id END) AS review_count
@@ -909,8 +974,9 @@ app.get('/api/properties/:id', (req, res) => {
     LEFT JOIN users u ON u.id = p.owner_id
     LEFT JOIN reviews r ON r.property_id = p.id
     WHERE p.id != ? AND p.locality = ? AND p.verification_tier != 'rejected'
-    GROUP BY p.id LIMIT 3
-  `).all(propId, row.locality);
+    GROUP BY p.id, u.name
+    LIMIT 3
+  `, [propId, row.locality]);
 
   res.json({
     property: formatProperty(row, req.user, savedSet, approvedSet),
@@ -922,28 +988,28 @@ app.get('/api/properties/:id', (req, res) => {
     request_block_reason: requestBlockReason,
     similar: similarRows.map((s) => formatProperty(s, req.user, savedSet, approvedSet)),
   });
-});
+}));
 
-app.post('/api/properties/:id/save', requireRole('tenant'), (req, res) => {
+app.post('/api/properties/:id/save', requireRole('tenant'), asyncRoute(async (req, res) => {
   const propId = Number(req.params.id);
-  if (!db.prepare('SELECT id FROM properties WHERE id = ?').get(propId)) {
+  if (!(await queryOne('SELECT id FROM properties WHERE id = ?', [propId]))) {
     return res.status(404).json({ error: 'Property not found.' });
   }
-  const already = db.prepare('SELECT 1 FROM favourites WHERE user_id = ? AND property_id = ?').get(req.user.id, propId);
+  const already = await queryOne('SELECT 1 FROM favourites WHERE user_id = ? AND property_id = ?', [req.user.id, propId]);
   if (already) {
-    db.prepare('DELETE FROM favourites WHERE user_id = ? AND property_id = ?').run(req.user.id, propId);
+    await execute('DELETE FROM favourites WHERE user_id = ? AND property_id = ?', [req.user.id, propId]);
     return res.json({ saved: false });
   }
-  db.prepare('INSERT INTO favourites (user_id, property_id, created_at) VALUES (?, ?, ?)').run(req.user.id, propId, new Date().toISOString());
+  await execute('INSERT INTO favourites (user_id, property_id, created_at) VALUES (?, ?, ?)', [req.user.id, propId, toSqlDate(new Date())]);
   res.json({ saved: true });
-});
+}));
 
 // =======================
 // Bookings & Protected Reviews
 // =======================
-function createBookingHandler(req, res) {
+async function createBookingHandler(req, res) {
   const propId = Number(req.params.id || req.body?.property_id);
-  const property = db.prepare('SELECT * FROM properties WHERE id = ?').get(propId);
+  const property = await queryOne('SELECT * FROM properties WHERE id = ?', [propId]);
   if (!property) return res.status(404).json({ error: 'Property not found.' });
   if (property.availability !== 'Available') return res.status(400).json({ error: 'This listing is currently unavailable.' });
   if (property.owner_id === req.user.id) return res.status(400).json({ error: 'You cannot book your own listing.' });
@@ -955,50 +1021,51 @@ function createBookingHandler(req, res) {
     });
   }
 
-  const active = db.prepare("SELECT id, status FROM bookings WHERE property_id = ? AND tenant_id = ? AND status IN ('pending', 'approved')").get(propId, req.user.id);
+  const active = await queryOne("SELECT id, status FROM bookings WHERE property_id = ? AND tenant_id = ? AND status IN ('pending', 'approved')", [propId, req.user.id]);
   if (active) return res.status(409).json({ error: `You already have an active ${active.status} booking for this listing.` });
 
   const { request_type, move_in_date, duration_months, message } = req.body || {};
   const reqType = request_type === 'tenancy' ? 'tenancy' : 'visit';
   const duration = Math.min(Math.max(Number(duration_months) || 11, 1), 36);
-  const now = new Date().toISOString();
+  const now = toSqlDate(new Date());
 
-  const result = db.prepare(`
-    INSERT INTO bookings (property_id, tenant_id, request_type, move_in_date, duration_months, message, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-  `).run(propId, req.user.id, reqType, String(move_in_date || '').trim(), duration, String(message || '').trim().slice(0, 1000), now);
+  const result = await execute(
+    `INSERT INTO bookings (property_id, tenant_id, request_type, move_in_date, duration_months, message, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    [propId, req.user.id, reqType, String(move_in_date || '').trim(), duration, String(message || '').trim().slice(0, 1000), now]
+  );
 
-  const created = db.prepare('SELECT * FROM bookings WHERE id = ?').get(Number(result.lastInsertRowid));
-  createNotification(property.owner_id, 'booking', 'New Booking Request', `${req.user.name} requested a ${reqType} for "${property.title}".`, '#/owner/bookings');
-  createNotification(req.user.id, 'booking', 'Booking Request Sent', `Your ${reqType} request for "${property.title}" was sent to the owner.`, '#/dashboard/bookings');
-  logAudit(req.user.id, 'BOOKING_CREATE', 'booking', created.id, `Tenant submitted ${reqType} booking for "${property.title}"`);
+  const created = await queryOne('SELECT * FROM bookings WHERE id = ?', [Number(result.insertId)]);
+  await createNotification(property.owner_id, 'booking', 'New Booking Request', `${req.user.name} requested a ${reqType} for "${property.title}".`, '#/owner/bookings');
+  await createNotification(req.user.id, 'booking', 'Booking Request Sent', `Your ${reqType} request for "${property.title}" was sent to the owner.`, '#/dashboard/bookings');
+  await logAudit(req.user.id, 'BOOKING_CREATE', 'booking', created.id, `Tenant submitted ${reqType} booking for "${property.title}"`);
   res.status(201).json({ request: created, booking: created });
 }
 
-app.post('/api/properties/:id/requests', requireRole('tenant'), createBookingHandler);
-app.post('/api/bookings', requireRole('tenant'), createBookingHandler);
+app.post('/api/properties/:id/requests', requireRole('tenant'), asyncRoute(createBookingHandler));
+app.post('/api/bookings', requireRole('tenant'), asyncRoute(createBookingHandler));
 
-function cancelBookingHandler(req, res) {
+async function cancelBookingHandler(req, res) {
   const reqId = Number(req.params.id);
-  const row = db.prepare('SELECT b.*, p.owner_id, p.title FROM bookings b JOIN properties p ON p.id = b.property_id WHERE b.id = ? AND b.tenant_id = ?').get(reqId, req.user.id);
+  const row = await queryOne('SELECT b.*, p.owner_id, p.title FROM bookings b JOIN properties p ON p.id = b.property_id WHERE b.id = ? AND b.tenant_id = ?', [reqId, req.user.id]);
   if (!row) return res.status(404).json({ error: 'Booking not found.' });
   if (row.status !== 'pending') return res.status(400).json({ error: 'Only pending bookings can be cancelled.' });
-  db.prepare("UPDATE bookings SET status = 'cancelled', decided_at = ? WHERE id = ?").run(new Date().toISOString(), reqId);
-  createNotification(row.owner_id, 'booking', 'Booking Cancelled', `${req.user.name} cancelled their request for "${row.title}".`, '#/owner/bookings');
-  logAudit(req.user.id, 'BOOKING_CANCEL', 'booking', reqId, 'Tenant cancelled pending booking.');
+  await execute("UPDATE bookings SET status = 'cancelled', decided_at = ? WHERE id = ?", [toSqlDate(new Date()), reqId]);
+  await createNotification(row.owner_id, 'booking', 'Booking Cancelled', `${req.user.name} cancelled their request for "${row.title}".`, '#/owner/bookings');
+  await logAudit(req.user.id, 'BOOKING_CANCEL', 'booking', reqId, 'Tenant cancelled pending booking.');
   res.json({ ok: true });
 }
 
-app.patch('/api/requests/:id/cancel', requireRole('tenant'), cancelBookingHandler);
-app.patch('/api/bookings/:id/cancel', requireRole('tenant'), cancelBookingHandler);
+app.patch('/api/requests/:id/cancel', requireRole('tenant'), asyncRoute(cancelBookingHandler));
+app.patch('/api/bookings/:id/cancel', requireRole('tenant'), asyncRoute(cancelBookingHandler));
 
-app.post('/api/properties/:id/reviews', requireRole('tenant'), (req, res) => {
+app.post('/api/properties/:id/reviews', requireRole('tenant'), asyncRoute(async (req, res) => {
   const propId = Number(req.params.id);
-  const property = db.prepare('SELECT id, title, owner_id FROM properties WHERE id = ?').get(propId);
+  const property = await queryOne('SELECT id, title, owner_id FROM properties WHERE id = ?', [propId]);
   if (!property) return res.status(404).json({ error: 'Property not found.' });
 
-  const approvedBooking = db.prepare("SELECT id FROM bookings WHERE property_id = ? AND tenant_id = ? AND status = 'approved' ORDER BY id DESC LIMIT 1").get(propId, req.user.id);
-  const verifiedProof = db.prepare("SELECT id FROM tenancy_proofs WHERE property_id = ? AND tenant_id = ? AND status = 'verified' ORDER BY id DESC LIMIT 1").get(propId, req.user.id);
+  const approvedBooking = await queryOne("SELECT id FROM bookings WHERE property_id = ? AND tenant_id = ? AND status = 'approved' ORDER BY id DESC LIMIT 1", [propId, req.user.id]);
+  const verifiedProof = await queryOne("SELECT id FROM tenancy_proofs WHERE property_id = ? AND tenant_id = ? AND status = 'verified' ORDER BY id DESC LIMIT 1", [propId, req.user.id]);
 
   if (!approvedBooking && !verifiedProof) {
     return res.status(403).json({
@@ -1007,7 +1074,7 @@ app.post('/api/properties/:id/reviews', requireRole('tenant'), (req, res) => {
   }
 
   const targetType = req.body?.target_type === 'owner' ? 'owner' : 'property';
-  const existing = db.prepare('SELECT id FROM reviews WHERE property_id = ? AND tenant_id = ? AND target_type = ?').get(propId, req.user.id, targetType);
+  const existing = await queryOne('SELECT id FROM reviews WHERE property_id = ? AND tenant_id = ? AND target_type = ?', [propId, req.user.id, targetType]);
   if (existing) {
     return res.status(409).json({ error: `You have already submitted a ${targetType} review for this listing.` });
   }
@@ -1024,47 +1091,48 @@ app.post('/api/properties/:id/reviews', requireRole('tenant'), (req, res) => {
   }
   if (!title || !comment) return res.status(400).json({ error: 'Review title and comment are required.' });
 
-  const now = new Date().toISOString();
-  const result = db.prepare(`
-    INSERT INTO reviews (property_id, owner_id, tenant_id, booking_id, tenancy_proof_id, target_type, rating, owner_rating, title, comment, owner_review, moderation_status, is_verified_stay, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, ?)
-  `).run(
-    propId,
-    property.owner_id,
-    req.user.id,
-    approvedBooking ? approvedBooking.id : null,
-    verifiedProof ? verifiedProof.id : null,
-    targetType,
-    ratingNum,
-    ownerRatingNum,
-    title,
-    comment,
-    ownerReview,
-    now
+  const now = toSqlDate(new Date());
+  const result = await execute(
+    `INSERT INTO reviews (property_id, owner_id, tenant_id, booking_id, tenancy_proof_id, target_type, rating, owner_rating, title, comment, owner_review, moderation_status, is_verified_stay, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, ?)`,
+    [
+      propId,
+      property.owner_id,
+      req.user.id,
+      approvedBooking ? approvedBooking.id : null,
+      verifiedProof ? verifiedProof.id : null,
+      targetType,
+      ratingNum,
+      ownerRatingNum,
+      title,
+      comment,
+      ownerReview,
+      now,
+    ]
   );
 
-  const review = db.prepare(`
+  const review = await queryOne(`
     SELECT r.*, u.name AS tenant_name, u.verification_status AS tenant_verification
     FROM reviews r JOIN users u ON u.id = r.tenant_id WHERE r.id = ?
-  `).get(Number(result.lastInsertRowid));
+  `, [Number(result.insertId)]);
 
-  notifyAdmins('review', 'Review Pending Moderation', `${req.user.name} submitted a ${ratingNum}★ review for "${property.title}".`, '#/admin');
-  createNotification(req.user.id, 'review', 'Review Submitted', `Your review for "${property.title}" is pending admin moderation.`, '#/dashboard/reviews');
-  logAudit(req.user.id, 'REVIEW_CREATE', 'review', review.id, `Submitted ${targetType} review for "${property.title}" (${ratingNum}/5, pending moderation)`);
+  await notifyAdmins('review', 'Review Pending Moderation', `${req.user.name} submitted a ${ratingNum}★ review for "${property.title}".`, '#/admin');
+  await createNotification(req.user.id, 'review', 'Review Submitted', `Your review for "${property.title}" is pending admin moderation.`, '#/dashboard/reviews');
+  await logAudit(req.user.id, 'REVIEW_CREATE', 'review', review.id, `Submitted ${targetType} review for "${property.title}" (${ratingNum}/5, pending moderation)`);
   res.status(201).json({ review });
-});
+}));
 
-app.delete('/api/reviews/:id', requireAuth, (req, res) => {
+app.delete('/api/reviews/:id', requireAuth, asyncRoute(async (req, res) => {
   const reviewId = Number(req.params.id);
-  const review = db.prepare('SELECT * FROM reviews WHERE id = ?').get(reviewId);
+  const review = await queryOne('SELECT * FROM reviews WHERE id = ?', [reviewId]);
   if (!review) return res.status(404).json({ error: 'Review not found.' });
   if (req.user.role !== 'admin' && req.user.id !== review.tenant_id) {
     return res.status(403).json({ error: 'You cannot delete this review.' });
   }
-  db.prepare('DELETE FROM reviews WHERE id = ?').run(reviewId);
-  logAudit(req.user.id, 'REVIEW_DELETE', 'review', reviewId, `Removed review #${reviewId}`);
+  await execute('DELETE FROM reviews WHERE id = ?', [reviewId]);
+  await logAudit(req.user.id, 'REVIEW_DELETE', 'review', reviewId, `Removed review #${reviewId}`);
   res.json({ ok: true });
-});
+}));
 
 // =======================
 // Verification Documents (Tenant Identity + Owner Identity + Owner Ownership Proof)
@@ -1079,7 +1147,7 @@ const verificationUploadFields = uploadDoc.fields([
   { name: 'authorization_doc', maxCount: 1 },
 ]);
 
-function handleVerificationSubmit(req, res) {
+async function handleVerificationSubmit(req, res) {
   const files = req.files || {};
   const govDoc = (files.gov_id_doc && files.gov_id_doc[0]) || (files.document && files.document[0]) || null;
   const profilePhoto = (files.profile_photo && files.profile_photo[0]) || null;
@@ -1123,78 +1191,82 @@ function handleVerificationSubmit(req, res) {
     // Store privately inside DOC_UPLOAD_DIR for KYC review; keep user avatar URL separate or via settings photo endpoint
   }
 
-  const now = new Date().toISOString();
-  const result = db.prepare(`
-    INSERT INTO verifications (
-      user_id, role, verification_kind, property_id, legal_name, email, phone,
-      occupation, organization, current_address, property_address,
-      doc_type, doc_number_masked, doc_number_encrypted,
-      original_filename, stored_filename, mime_type, size_bytes,
-      profile_photo_filename, profile_photo_mime,
-      selfie_filename, selfie_mime,
-      address_proof_filename, address_proof_mime,
-      ownership_doc_filename, ownership_doc_mime,
-      authorization_doc_filename, authorization_doc_mime,
-      status, submitted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', ?)
-  `).run(
-    req.user.id,
-    isOwner ? 'owner' : 'tenant',
-    kind,
-    propertyId,
-    legalName,
-    req.user.email,
-    req.user.phone,
-    occupation,
-    organization,
-    currentAddress,
-    propertyAddress,
-    docType,
-    maskedId,
-    encryptedId,
-    path.basename(primaryFile.originalname),
-    primaryFile.filename,
-    primaryFile.mimetype,
-    primaryFile.size,
-    profilePhoto ? profilePhoto.filename : null,
-    profilePhoto ? profilePhoto.mimetype : null,
-    selfiePhoto ? selfiePhoto.filename : null,
-    selfiePhoto ? selfiePhoto.mimetype : null,
-    addressProof ? addressProof.filename : null,
-    addressProof ? addressProof.mimetype : null,
-    ownershipDoc ? ownershipDoc.filename : null,
-    ownershipDoc ? ownershipDoc.mimetype : null,
-    authDoc ? authDoc.filename : null,
-    authDoc ? authDoc.mimetype : null,
-    now
-  );
+  const now = toSqlDate(new Date());
+  const { row, updatedUser } = await withTransaction(async (tx) => {
+    const result = await tx.execute(
+      `INSERT INTO verifications (
+        user_id, role, verification_kind, property_id, legal_name, email, phone,
+        occupation, organization, current_address, property_address,
+        doc_type, doc_number_masked, doc_number_encrypted,
+        original_filename, stored_filename, mime_type, size_bytes,
+        profile_photo_filename, profile_photo_mime,
+        selfie_filename, selfie_mime,
+        address_proof_filename, address_proof_mime,
+        ownership_doc_filename, ownership_doc_mime,
+        authorization_doc_filename, authorization_doc_mime,
+        status, submitted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', ?)`,
+      [
+        req.user.id,
+        isOwner ? 'owner' : 'tenant',
+        kind,
+        propertyId,
+        legalName,
+        req.user.email,
+        req.user.phone,
+        occupation,
+        organization,
+        currentAddress,
+        propertyAddress,
+        docType,
+        maskedId,
+        encryptedId,
+        path.basename(primaryFile.originalname),
+        primaryFile.filename,
+        primaryFile.mimetype,
+        primaryFile.size,
+        profilePhoto ? profilePhoto.filename : null,
+        profilePhoto ? profilePhoto.mimetype : null,
+        selfiePhoto ? selfiePhoto.filename : null,
+        selfiePhoto ? selfiePhoto.mimetype : null,
+        addressProof ? addressProof.filename : null,
+        addressProof ? addressProof.mimetype : null,
+        ownershipDoc ? ownershipDoc.filename : null,
+        ownershipDoc ? ownershipDoc.mimetype : null,
+        authDoc ? authDoc.filename : null,
+        authDoc ? authDoc.mimetype : null,
+        now,
+      ]
+    );
 
-  // Only identity verification updates the user's top-level verification_status (keeps ownership proof separate!)
-  if (kind === 'identity') {
-    db.prepare(`
-      UPDATE users SET occupation = ?, organization = ?, current_address = ?,
-        verification_status = 'pending_review', verification_note = 'Documents submitted and pending admin review.', rejection_reason = ''
-      WHERE id = ?
-    `).run(occupation, organization, currentAddress, req.user.id);
-  }
+    if (kind === 'identity') {
+      await tx.execute(
+        `UPDATE users SET occupation = ?, organization = ?, current_address = ?,
+          verification_status = 'pending_review', verification_note = 'Documents submitted and pending admin review.', rejection_reason = '', updated_at = ?
+        WHERE id = ?`,
+        [occupation, organization, currentAddress, now, req.user.id]
+      );
+    }
 
-  const row = db.prepare('SELECT * FROM verifications WHERE id = ?').get(Number(result.lastInsertRowid));
-  const updatedUser = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    const inserted = await tx.queryOne('SELECT * FROM verifications WHERE id = ?', [Number(result.insertId)]);
+    const userRow = await tx.queryOne('SELECT * FROM users WHERE id = ?', [req.user.id]);
+    return { row: inserted, updatedUser: userRow };
+  });
 
-  notifyAdmins(
+  await notifyAdmins(
     'verification',
     `New ${isOwner ? 'Owner' : 'Tenant'} ${kind === 'ownership' ? 'Ownership' : 'Identity'} Verification`,
     `${req.user.name} submitted ${docType.replace('_', ' ')} for review.`,
     '#/admin'
   );
-  createNotification(
+  await createNotification(
     req.user.id,
     'verification',
     'Verification Submitted',
     `Your ${kind === 'ownership' ? 'property ownership' : 'identity'} documents are pending admin review.`,
     isOwner ? '#/owner/verification' : '#/dashboard/verification'
   );
-  logAudit(req.user.id, 'VERIFICATION_SUBMIT', 'verification', row.id, `Submitted ${req.user.role} ${kind} verification (${docType})`);
+  await logAudit(req.user.id, 'VERIFICATION_SUBMIT', 'verification', row.id, `Submitted ${req.user.role} ${kind} verification (${docType})`);
 
   res.status(201).json({
     verification: formatVerificationRow(row),
@@ -1208,7 +1280,7 @@ app.post('/api/verifications', requireRole('tenant', 'owner'), (req, res, next) 
     if (err) return res.status(400).json({ error: err.message });
     next();
   });
-}, handleVerificationSubmit);
+}, asyncRoute(handleVerificationSubmit));
 
 // Backward-compatible alias
 app.post('/api/tenant/documents', requireRole('tenant', 'owner'), (req, res, next) => {
@@ -1216,11 +1288,11 @@ app.post('/api/tenant/documents', requireRole('tenant', 'owner'), (req, res, nex
     if (err) return res.status(400).json({ error: err.message });
     next();
   });
-}, handleVerificationSubmit);
+}, asyncRoute(handleVerificationSubmit));
 
 // Private document streaming (owning user or Admin ONLY)
-app.get('/api/verifications/:id/file/:slot', requireAuth, (req, res) => {
-  const row = db.prepare('SELECT * FROM verifications WHERE id = ?').get(Number(req.params.id));
+app.get('/api/verifications/:id/file/:slot', requireAuth, asyncRoute(async (req, res) => {
+  const row = await queryOne('SELECT * FROM verifications WHERE id = ?', [Number(req.params.id)]);
   if (!row) return res.status(404).json({ error: 'Verification record not found.' });
   if (req.user.role !== 'admin' && req.user.id !== row.user_id) {
     return res.status(403).json({ error: 'Access denied to this private document.' });
@@ -1236,16 +1308,16 @@ app.get('/api/verifications/:id/file/:slot', requireAuth, (req, res) => {
   const target = slotMap[req.params.slot];
   if (!target || !target[0]) return res.status(404).json({ error: 'Requested document file not available.' });
   safeStreamFile(res, DOC_UPLOAD_DIR, target[0], target[1], target[2]);
-});
+}));
 
-app.get('/api/documents/:id/file', requireAuth, (req, res) => {
-  const row = db.prepare('SELECT * FROM verifications WHERE id = ?').get(Number(req.params.id));
+app.get('/api/documents/:id/file', requireAuth, asyncRoute(async (req, res) => {
+  const row = await queryOne('SELECT * FROM verifications WHERE id = ?', [Number(req.params.id)]);
   if (!row) return res.status(404).json({ error: 'Document not found.' });
   if (req.user.role !== 'admin' && req.user.id !== row.user_id) {
     return res.status(403).json({ error: 'Access denied to this private document.' });
   }
   safeStreamFile(res, DOC_UPLOAD_DIR, row.stored_filename, row.mime_type, row.original_filename);
-});
+}));
 
 // =======================
 // Tenancy Proof Uploads
@@ -1255,10 +1327,10 @@ app.post('/api/tenant/tenancy-proofs', requireRole('tenant'), (req, res, next) =
     if (err) return res.status(400).json({ error: err.message });
     next();
   });
-}, (req, res) => {
+}, asyncRoute(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Please select a tenancy proof document to upload.' });
   const propId = Number(req.body?.property_id);
-  const property = db.prepare('SELECT id, title FROM properties WHERE id = ?').get(propId);
+  const property = await queryOne('SELECT id, title FROM properties WHERE id = ?', [propId]);
   if (!property) return res.status(404).json({ error: 'Please select a valid property.' });
 
   const bookingId = req.body?.booking_id ? Number(req.body.booking_id) || null : null;
@@ -1266,172 +1338,188 @@ app.post('/api/tenant/tenancy-proofs', requireRole('tenant'), (req, res, next) =
     ? req.body.proof_type
     : 'rental_agreement';
   const notes = String(req.body?.notes || '').trim().slice(0, 500);
-  const now = new Date().toISOString();
+  const now = toSqlDate(new Date());
 
-  const result = db.prepare(`
-    INSERT INTO tenancy_proofs (booking_id, property_id, tenant_id, proof_type, original_filename, stored_filename, mime_type, size_bytes, notes, status, submitted_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', ?)
-  `).run(bookingId, propId, req.user.id, proofType, path.basename(req.file.originalname), req.file.filename, req.file.mimetype, req.file.size, notes, now);
+  const result = await execute(
+    `INSERT INTO tenancy_proofs (booking_id, property_id, tenant_id, proof_type, original_filename, stored_filename, mime_type, size_bytes, notes, status, submitted_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', ?)`,
+    [bookingId, propId, req.user.id, proofType, path.basename(req.file.originalname), req.file.filename, req.file.mimetype, req.file.size, notes, now]
+  );
 
-  const proof = db.prepare('SELECT * FROM tenancy_proofs WHERE id = ?').get(Number(result.lastInsertRowid));
-  notifyAdmins('verification', 'New Tenancy Proof Submitted', `${req.user.name} submitted tenancy proof for "${property.title}".`, '#/admin');
-  createNotification(req.user.id, 'verification', 'Tenancy Proof Submitted', `Your tenancy proof for "${property.title}" is pending admin review.`, '#/dashboard/tenancy-proof');
-  logAudit(req.user.id, 'TENANCY_PROOF_SUBMIT', 'tenancy_proof', proof.id, `Submitted ${proofType} for "${property.title}"`);
+  const proof = await queryOne('SELECT * FROM tenancy_proofs WHERE id = ?', [Number(result.insertId)]);
+  await notifyAdmins('verification', 'New Tenancy Proof Submitted', `${req.user.name} submitted tenancy proof for "${property.title}".`, '#/admin');
+  await createNotification(req.user.id, 'verification', 'Tenancy Proof Submitted', `Your tenancy proof for "${property.title}" is pending admin review.`, '#/dashboard/tenancy-proof');
+  await logAudit(req.user.id, 'TENANCY_PROOF_SUBMIT', 'tenancy_proof', proof.id, `Submitted ${proofType} for "${property.title}"`);
   res.status(201).json({ proof });
-});
+}));
 
-app.get('/api/tenancy-proofs/:id/file', requireAuth, (req, res) => {
-  const row = db.prepare(`
-    SELECT tp.*, p.owner_id FROM tenancy_proofs tp JOIN properties p ON p.id = tp.property_id WHERE tp.id = ?
-  `).get(Number(req.params.id));
+app.get('/api/tenancy-proofs/:id/file', requireAuth, asyncRoute(async (req, res) => {
+  const row = await queryOne(
+    'SELECT tp.*, p.owner_id FROM tenancy_proofs tp JOIN properties p ON p.id = tp.property_id WHERE tp.id = ?',
+    [Number(req.params.id)]
+  );
   if (!row) return res.status(404).json({ error: 'Tenancy proof not found.' });
   if (req.user.role !== 'admin' && req.user.id !== row.tenant_id && req.user.id !== row.owner_id) {
     return res.status(403).json({ error: 'Access denied to this tenancy proof.' });
   }
   safeStreamFile(res, DOC_UPLOAD_DIR, row.stored_filename, row.mime_type, row.original_filename);
-});
+}));
 
 // =======================
 // Notifications
 // =======================
-app.get('/api/notifications', requireAuth, (req, res) => {
-  const list = db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 80').all(req.user.id);
+app.get('/api/notifications', requireAuth, asyncRoute(async (req, res) => {
+  const list = await query('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 80', [req.user.id]);
   const unread = list.filter((n) => !n.is_read).length;
   res.json({ notifications: list, unread_count: unread });
-});
+}));
 
-app.patch('/api/notifications/:id/read', requireAuth, (req, res) => {
-  db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?').run(Number(req.params.id), req.user.id);
+app.patch('/api/notifications/:id/read', requireAuth, asyncRoute(async (req, res) => {
+  await execute('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', [Number(req.params.id), req.user.id]);
   res.json({ ok: true });
-});
+}));
 
-app.post('/api/notifications/read-all', requireAuth, (req, res) => {
-  db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(req.user.id);
+app.post('/api/notifications/read-all', requireAuth, asyncRoute(async (req, res) => {
+  await execute('UPDATE notifications SET is_read = 1 WHERE user_id = ?', [req.user.id]);
   res.json({ ok: true });
-});
+}));
 
 // =======================
 // Subscriptions & Payments
 // =======================
-app.get('/api/payments', requireAuth, (req, res) => {
-  const records = db.prepare('SELECT * FROM subscriptions_payments WHERE user_id = ? ORDER BY created_at DESC, id DESC').all(req.user.id);
+app.get('/api/payments', requireAuth, asyncRoute(async (req, res) => {
+  const records = await query('SELECT * FROM subscriptions_payments WHERE user_id = ? ORDER BY created_at DESC, id DESC', [req.user.id]);
   res.json({
     current_plan: req.user.subscription_plan || 'standard',
     plans: req.user.role === 'owner' ? PLANS.owner : PLANS.tenant,
     records,
   });
-});
+}));
 
-app.post('/api/subscriptions/upgrade', requireRole('tenant', 'owner'), (req, res) => {
+app.post('/api/subscriptions/upgrade', requireRole('tenant', 'owner'), asyncRoute(async (req, res) => {
   const targetPlan = req.body?.plan_name === 'standard' ? 'standard' : 'premium';
   const method = String(req.body?.payment_method || 'UPI (Sandbox Demo)').trim().slice(0, 60);
   const planList = req.user.role === 'owner' ? PLANS.owner : PLANS.tenant;
   const plan = planList.find((p) => p.id === targetPlan) || planList[0];
   const now = new Date();
+  const nowSql = toSqlDate(now);
   const validUntil = targetPlan === 'premium'
-    ? new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString()
+    ? toSqlDate(new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000))
     : null;
   const txnRef = `TXN-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   const receipt = `RT-REC-${Math.floor(100000 + Math.random() * 900000)}`;
 
-  db.prepare('UPDATE users SET subscription_plan = ?, updated_at = ? WHERE id = ?').run(targetPlan, now.toISOString(), req.user.id);
-  const ins = db.prepare(`
-    INSERT INTO subscriptions_payments (user_id, record_type, plan_name, billing_cycle, subscription_status, amount_inr, payment_method, payment_status, transaction_ref, receipt_number, description, valid_until, created_at)
-    VALUES (?, 'payment', ?, 'monthly', 'active', ?, ?, 'paid', ?, ?, ?, ?, ?)
-  `).run(
-    req.user.id,
-    plan.id,
-    plan.price_inr,
-    method,
-    txnRef,
-    receipt,
-    `${plan.name} monthly subscription (recorded demo transaction)`,
-    validUntil,
-    now.toISOString()
-  );
+  const { record, updatedUser } = await withTransaction(async (tx) => {
+    await tx.execute('UPDATE users SET subscription_plan = ?, updated_at = ? WHERE id = ?', [targetPlan, nowSql, req.user.id]);
+    const ins = await tx.execute(
+      `INSERT INTO subscriptions_payments (user_id, record_type, plan_name, billing_cycle, subscription_status, amount_inr, payment_method, payment_status, transaction_ref, receipt_number, description, valid_until, created_at)
+       VALUES (?, 'payment', ?, 'monthly', 'active', ?, ?, 'paid', ?, ?, ?, ?, ?)`,
+      [
+        req.user.id,
+        plan.id,
+        plan.price_inr,
+        method,
+        txnRef,
+        receipt,
+        `${plan.name} monthly subscription (recorded demo transaction)`,
+        validUntil,
+        nowSql,
+      ]
+    );
+    const rec = await tx.queryOne('SELECT * FROM subscriptions_payments WHERE id = ?', [Number(ins.insertId)]);
+    const usr = await tx.queryOne('SELECT * FROM users WHERE id = ?', [req.user.id]);
+    return { record: rec, updatedUser: usr };
+  });
 
-  const record = db.prepare('SELECT * FROM subscriptions_payments WHERE id = ?').get(Number(ins.lastInsertRowid));
-  const updatedUser = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
-  createNotification(
+  await createNotification(
     req.user.id,
     'payment',
     `Plan Updated to ${plan.name}`,
     `Receipt ${receipt} recorded for ₹${plan.price_inr}.`,
     req.user.role === 'owner' ? '#/owner/payments' : '#/dashboard/payments'
   );
-  logAudit(req.user.id, 'PLAN_UPGRADE', 'subscription', record.id, `Switched to ${plan.name} (${receipt})`);
+  await logAudit(req.user.id, 'PLAN_UPGRADE', 'subscription', record.id, `Switched to ${plan.name} (${receipt})`);
   res.json({ ok: true, user: sanitizeUser(updatedUser), record });
-});
+}));
 
 // =======================
 // Tenant Dashboard (Strictly Tenant role!)
 // =======================
-app.get('/api/tenant/dashboard', requireRole('tenant'), (req, res) => {
-  const docs = db.prepare(`
-    SELECT v.*, u.name AS user_name, u.email AS user_email, u.phone AS user_phone, r.name AS reviewer_name
-    FROM verifications v
-    JOIN users u ON u.id = v.user_id
-    LEFT JOIN users r ON r.id = v.reviewed_by
-    WHERE v.user_id = ?
-    ORDER BY v.id DESC
-  `).all(req.user.id).map(formatVerificationRow);
+app.get('/api/tenant/dashboard', requireRole('tenant'), asyncRoute(async (req, res) => {
+  const [
+    rawDocs,
+    rawBookings,
+    tenancyProofs,
+    savedRows,
+    approvedSet,
+    reviews,
+    notifications,
+    payments,
+    eligibleProperties,
+  ] = await Promise.all([
+    query(`
+      SELECT v.*, u.name AS user_name, u.email AS user_email, u.phone AS user_phone, r.name AS reviewer_name
+      FROM verifications v
+      JOIN users u ON u.id = v.user_id
+      LEFT JOIN users r ON r.id = v.reviewed_by
+      WHERE v.user_id = ?
+      ORDER BY v.id DESC
+    `, [req.user.id]),
+    query(`
+      SELECT b.*, p.title AS property_title, p.locality, p.property_type, p.rent_monthly,
+        p.image_url, p.verification_tier, p.availability, p.contact_phone, p.contact_email, u.name AS owner_name,
+        (SELECT id FROM reviews rv WHERE rv.property_id = p.id AND rv.tenant_id = b.tenant_id AND rv.target_type = 'property' LIMIT 1) AS review_id
+      FROM bookings b
+      JOIN properties p ON p.id = b.property_id
+      JOIN users u ON u.id = p.owner_id
+      WHERE b.tenant_id = ?
+      ORDER BY b.created_at DESC
+    `, [req.user.id]),
+    query(`
+      SELECT tp.*, p.title AS property_title, p.locality, r.name AS reviewer_name
+      FROM tenancy_proofs tp
+      JOIN properties p ON p.id = tp.property_id
+      LEFT JOIN users r ON r.id = tp.reviewed_by
+      WHERE tp.tenant_id = ?
+      ORDER BY tp.submitted_at DESC
+    `, [req.user.id]),
+    query(`
+      SELECT p.*, u.name AS owner_name, sp.created_at AS saved_at,
+        AVG(CASE WHEN rv.moderation_status = 'published' THEN rv.rating END) AS avg_rating,
+        COUNT(DISTINCT CASE WHEN rv.moderation_status = 'published' THEN rv.id END) AS review_count
+      FROM favourites sp
+      JOIN properties p ON p.id = sp.property_id
+      LEFT JOIN users u ON u.id = p.owner_id
+      LEFT JOIN reviews rv ON rv.property_id = p.id
+      WHERE sp.user_id = ?
+      GROUP BY p.id, u.name, sp.created_at
+      ORDER BY sp.created_at DESC
+    `, [req.user.id]),
+    getApprovedPropertySet(req.user.id),
+    query(`
+      SELECT r.*, p.title AS property_title, p.locality
+      FROM reviews r JOIN properties p ON p.id = r.property_id
+      WHERE r.tenant_id = ? ORDER BY r.created_at DESC
+    `, [req.user.id]),
+    query('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 60', [req.user.id]),
+    query('SELECT * FROM subscriptions_payments WHERE user_id = ? ORDER BY created_at DESC, id DESC', [req.user.id]),
+    query(`
+      SELECT DISTINCT p.id, p.title, p.locality
+      FROM properties p
+      LEFT JOIN bookings b ON b.property_id = p.id AND b.tenant_id = ? AND b.status = 'approved'
+      LEFT JOIN tenancy_proofs tp ON tp.property_id = p.id AND tp.tenant_id = ? AND tp.status = 'verified'
+      WHERE b.id IS NOT NULL OR tp.id IS NOT NULL
+    `, [req.user.id, req.user.id]),
+  ]);
 
-  const bookings = db.prepare(`
-    SELECT b.*, p.title AS property_title, p.locality, p.property_type, p.rent_monthly,
-      p.image_url, p.verification_tier, p.availability, p.contact_phone, p.contact_email, u.name AS owner_name,
-      (SELECT id FROM reviews rv WHERE rv.property_id = p.id AND rv.tenant_id = b.tenant_id AND rv.target_type = 'property' LIMIT 1) AS review_id
-    FROM bookings b
-    JOIN properties p ON p.id = b.property_id
-    JOIN users u ON u.id = p.owner_id
-    WHERE b.tenant_id = ?
-    ORDER BY b.created_at DESC
-  `).all(req.user.id).map((r) => ({
+  const docs = rawDocs.map(formatVerificationRow);
+  const bookings = rawBookings.map((r) => ({
     ...r,
     owner_contact: r.status === 'approved'
       ? { phone: r.contact_phone, email: r.contact_email, unlocked: true }
       : { phone: 'Unlocked on approval', email: '', unlocked: false },
   }));
-
-  const tenancyProofs = db.prepare(`
-    SELECT tp.*, p.title AS property_title, p.locality, r.name AS reviewer_name
-    FROM tenancy_proofs tp
-    JOIN properties p ON p.id = tp.property_id
-    LEFT JOIN users r ON r.id = tp.reviewed_by
-    WHERE tp.tenant_id = ?
-    ORDER BY tp.submitted_at DESC
-  `).all(req.user.id);
-
-  const savedRows = db.prepare(`
-    SELECT p.*, u.name AS owner_name,
-      AVG(CASE WHEN rv.moderation_status = 'published' THEN rv.rating END) AS avg_rating,
-      COUNT(DISTINCT CASE WHEN rv.moderation_status = 'published' THEN rv.id END) AS review_count
-    FROM favourites sp
-    JOIN properties p ON p.id = sp.property_id
-    LEFT JOIN users u ON u.id = p.owner_id
-    LEFT JOIN reviews rv ON rv.property_id = p.id
-    WHERE sp.user_id = ?
-    GROUP BY p.id
-    ORDER BY sp.created_at DESC
-  `).all(req.user.id);
-
   const savedSet = new Set(savedRows.map((s) => s.id));
-  const approvedSet = getApprovedPropertySet(req.user.id);
-  const reviews = db.prepare(`
-    SELECT r.*, p.title AS property_title, p.locality
-    FROM reviews r JOIN properties p ON p.id = r.property_id
-    WHERE r.tenant_id = ? ORDER BY r.created_at DESC
-  `).all(req.user.id);
-
-  const notifications = db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 60').all(req.user.id);
-  const payments = db.prepare('SELECT * FROM subscriptions_payments WHERE user_id = ? ORDER BY created_at DESC, id DESC').all(req.user.id);
-
-  const eligibleProperties = db.prepare(`
-    SELECT DISTINCT p.id, p.title, p.locality
-    FROM properties p
-    LEFT JOIN bookings b ON b.property_id = p.id AND b.tenant_id = ? AND b.status = 'approved'
-    LEFT JOIN tenancy_proofs tp ON tp.property_id = p.id AND tp.tenant_id = ? AND tp.status = 'verified'
-    WHERE b.id IS NOT NULL OR tp.id IS NOT NULL
-  `).all(req.user.id, req.user.id);
 
   res.json({
     user: sanitizeUser(req.user),
@@ -1448,61 +1536,62 @@ app.get('/api/tenant/dashboard', requireRole('tenant'), (req, res) => {
     payments,
     plans: PLANS.tenant,
   });
-});
+}));
 
 // =======================
 // Owner Dashboard (Strictly Owner role!)
 // =======================
-app.get('/api/owner/dashboard', requireRole('owner'), (req, res) => {
-  const properties = db.prepare(`
-    SELECT p.*,
-      (SELECT COUNT(*) FROM bookings rr WHERE rr.property_id = p.id AND rr.status = 'pending') AS pending_requests,
-      (SELECT COUNT(*) FROM bookings rr WHERE rr.property_id = p.id AND rr.status = 'approved') AS approved_requests,
-      (SELECT COUNT(*) FROM reviews rv WHERE rv.property_id = p.id AND rv.moderation_status = 'published') AS review_count,
-      (SELECT AVG(rating) FROM reviews rv WHERE rv.property_id = p.id AND rv.moderation_status = 'published') AS avg_rating
-    FROM properties p
-    WHERE p.owner_id = ?
-    ORDER BY p.created_at DESC, p.id DESC
-  `).all(req.user.id).map((p) => ({
+app.get('/api/owner/dashboard', requireRole('owner'), asyncRoute(async (req, res) => {
+  const [rawProperties, incomingBookings, rawVerifications, ownerReviews, notifications, payments] = await Promise.all([
+    query(`
+      SELECT p.*,
+        (SELECT COUNT(*) FROM bookings rr WHERE rr.property_id = p.id AND rr.status = 'pending') AS pending_requests,
+        (SELECT COUNT(*) FROM bookings rr WHERE rr.property_id = p.id AND rr.status = 'approved') AS approved_requests,
+        (SELECT COUNT(*) FROM reviews rv WHERE rv.property_id = p.id AND rv.moderation_status = 'published') AS review_count,
+        (SELECT AVG(rating) FROM reviews rv WHERE rv.property_id = p.id AND rv.moderation_status = 'published') AS avg_rating
+      FROM properties p
+      WHERE p.owner_id = ?
+      ORDER BY p.created_at DESC, p.id DESC
+    `, [req.user.id]),
+    query(`
+      SELECT b.*, p.title AS property_title, p.locality, p.property_type, p.verification_tier,
+        u.name AS tenant_name, u.email AS tenant_email, u.phone AS tenant_phone,
+        u.occupation AS tenant_occupation, u.organization AS tenant_organization,
+        u.verification_status AS tenant_verification,
+        (SELECT status FROM tenancy_proofs tp WHERE tp.property_id = b.property_id AND tp.tenant_id = b.tenant_id ORDER BY tp.id DESC LIMIT 1) AS proof_status
+      FROM bookings b
+      JOIN properties p ON p.id = b.property_id
+      JOIN users u ON u.id = b.tenant_id
+      WHERE p.owner_id = ?
+      ORDER BY CASE b.status WHEN 'pending' THEN 0 ELSE 1 END, b.created_at DESC
+    `, [req.user.id]),
+    query(`
+      SELECT v.*, u.name AS user_name, u.email AS user_email, u.phone AS user_phone, p.title AS property_title, r.name AS reviewer_name
+      FROM verifications v
+      JOIN users u ON u.id = v.user_id
+      LEFT JOIN properties p ON p.id = v.property_id
+      LEFT JOIN users r ON r.id = v.reviewed_by
+      WHERE v.user_id = ?
+      ORDER BY v.id DESC
+    `, [req.user.id]),
+    query(`
+      SELECT r.*, p.title AS property_title, p.locality, u.name AS tenant_name
+      FROM reviews r
+      JOIN properties p ON p.id = r.property_id
+      JOIN users u ON u.id = r.tenant_id
+      WHERE p.owner_id = ?
+      ORDER BY r.created_at DESC
+    `, [req.user.id]),
+    query('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 60', [req.user.id]),
+    query('SELECT * FROM subscriptions_payments WHERE user_id = ? ORDER BY created_at DESC, id DESC', [req.user.id]),
+  ]);
+
+  const properties = rawProperties.map((p) => ({
     ...p,
     amenities: safeParseAmenities(p.amenities_json),
     avg_rating: p.avg_rating ? Number(Number(p.avg_rating).toFixed(1)) : null,
   }));
-
-  const incomingBookings = db.prepare(`
-    SELECT b.*, p.title AS property_title, p.locality, p.property_type, p.verification_tier,
-      u.name AS tenant_name, u.email AS tenant_email, u.phone AS tenant_phone,
-      u.occupation AS tenant_occupation, u.organization AS tenant_organization,
-      u.verification_status AS tenant_verification,
-      (SELECT status FROM tenancy_proofs tp WHERE tp.property_id = b.property_id AND tp.tenant_id = b.tenant_id ORDER BY tp.id DESC LIMIT 1) AS proof_status
-    FROM bookings b
-    JOIN properties p ON p.id = b.property_id
-    JOIN users u ON u.id = b.tenant_id
-    WHERE p.owner_id = ?
-    ORDER BY CASE b.status WHEN 'pending' THEN 0 ELSE 1 END, b.created_at DESC
-  `).all(req.user.id);
-
-  const verifications = db.prepare(`
-    SELECT v.*, u.name AS user_name, u.email AS user_email, u.phone AS user_phone, p.title AS property_title, r.name AS reviewer_name
-    FROM verifications v
-    JOIN users u ON u.id = v.user_id
-    LEFT JOIN properties p ON p.id = v.property_id
-    LEFT JOIN users r ON r.id = v.reviewed_by
-    WHERE v.user_id = ?
-    ORDER BY v.id DESC
-  `).all(req.user.id).map(formatVerificationRow);
-
-  const ownerReviews = db.prepare(`
-    SELECT r.*, p.title AS property_title, p.locality, u.name AS tenant_name
-    FROM reviews r
-    JOIN properties p ON p.id = r.property_id
-    JOIN users u ON u.id = r.tenant_id
-    WHERE p.owner_id = ?
-    ORDER BY r.created_at DESC
-  `).all(req.user.id);
-
-  const notifications = db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 60').all(req.user.id);
-  const payments = db.prepare('SELECT * FROM subscriptions_payments WHERE user_id = ? ORDER BY created_at DESC, id DESC').all(req.user.id);
+  const verifications = rawVerifications.map(formatVerificationRow);
 
   res.json({
     user: sanitizeUser(req.user),
@@ -1523,14 +1612,14 @@ app.get('/api/owner/dashboard', requireRole('owner'), (req, res) => {
     payments,
     plans: PLANS.owner,
   });
-});
+}));
 
 app.post('/api/owner/properties', requireRole('owner', 'admin'), (req, res, next) => {
   uploadPropImage.single('image')(req, res, (err) => {
     if (err) return res.status(400).json({ error: err.message });
     next();
   });
-}, (req, res) => {
+}, asyncRoute(async (req, res) => {
   const b = req.body || {};
   const title = String(b.title || '').trim();
   const locality = String(b.locality || '').trim();
@@ -1564,36 +1653,38 @@ app.post('/api/owner/properties', requireRole('owner', 'admin'), (req, res, next
   const requestVerification = b.request_verification === 'true' || b.request_verification === true;
   const tier = requestVerification ? 'pending' : 'sample';
   const note = requestVerification ? 'Submitted for RentTrust property verification review.' : '';
-  const now = new Date().toISOString();
+  const now = toSqlDate(new Date());
+  const slug = await slugifyUnique(title);
 
-  const result = db.prepare(`
-    INSERT INTO properties (
+  const result = await execute(
+    `INSERT INTO properties (
       owner_id, title, slug, locality, city, address, category, property_type,
       furnishing, rent_monthly, deposit, area_sqft, bedrooms, bathrooms,
       floor_info, preferred_tenant, availability, verification_tier, verification_note,
       image_url, description, amenities_json, contact_phone, contact_email, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, 'Pune', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    req.user.id, title, slugifyUnique(title), locality, address, category, propertyType, furnishing,
-    Math.round(rentMonthly), Math.max(0, Math.round(deposit || 0)), Math.max(80, Number(b.area_sqft) || 450),
-    Math.max(1, Number(b.bedrooms) || 1), Math.max(1, Number(b.bathrooms) || 1),
-    String(b.floor_info || '2nd of 4 floors').trim(), String(b.preferred_tenant || 'Any').trim(),
-    b.availability === 'Unavailable' ? 'Unavailable' : 'Available', tier, note, imageUrl,
-    String(b.description || `${propertyType} rental in ${locality}, Pune.`).trim(), JSON.stringify(amenities),
-    String(b.contact_phone || req.user.phone || '').trim(), String(b.contact_email || req.user.email || '').trim(), now, now
+    ) VALUES (?, ?, ?, ?, 'Pune', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      req.user.id, title, slug, locality, address, category, propertyType, furnishing,
+      Math.round(rentMonthly), Math.max(0, Math.round(deposit || 0)), Math.max(80, Number(b.area_sqft) || 450),
+      Math.max(1, Number(b.bedrooms) || 1), Math.max(1, Number(b.bathrooms) || 1),
+      String(b.floor_info || '2nd of 4 floors').trim(), String(b.preferred_tenant || 'Any').trim(),
+      b.availability === 'Unavailable' ? 'Unavailable' : 'Available', tier, note, imageUrl,
+      String(b.description || `${propertyType} rental in ${locality}, Pune.`).trim(), JSON.stringify(amenities),
+      String(b.contact_phone || req.user.phone || '').trim(), String(b.contact_email || req.user.email || '').trim(), now, now,
+    ]
   );
 
-  const created = db.prepare('SELECT * FROM properties WHERE id = ?').get(Number(result.lastInsertRowid));
+  const created = await queryOne('SELECT * FROM properties WHERE id = ?', [Number(result.insertId)]);
   if (tier === 'pending') {
-    notifyAdmins('verification', 'New Property Verification Request', `${req.user.name} submitted "${title}" for property verification.`, '#/admin');
+    await notifyAdmins('verification', 'New Property Verification Request', `${req.user.name} submitted "${title}" for property verification.`, '#/admin');
   }
-  logAudit(req.user.id, 'PROPERTY_CREATE', 'property', created.id, `Listed "${title}" in ${locality} (${tier})`);
+  await logAudit(req.user.id, 'PROPERTY_CREATE', 'property', created.id, `Listed "${title}" in ${locality} (${tier})`);
   res.status(201).json({ property: { ...created, amenities } });
-});
+}));
 
-app.patch('/api/owner/properties/:id', requireRole('owner', 'admin'), (req, res) => {
+app.patch('/api/owner/properties/:id', requireRole('owner', 'admin'), asyncRoute(async (req, res) => {
   const propId = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM properties WHERE id = ?').get(propId);
+  const existing = await queryOne('SELECT * FROM properties WHERE id = ?', [propId]);
   if (!existing) return res.status(404).json({ error: 'Property not found.' });
   if (req.user.role !== 'admin' && existing.owner_id !== req.user.id) {
     return res.status(403).json({ error: 'You can only edit your own listings.' });
@@ -1641,125 +1732,124 @@ app.patch('/api/owner/properties/:id', requireRole('owner', 'admin'), (req, res)
 
   if (updates.length === 0) return res.status(400).json({ error: 'No valid fields to update.' });
   updates.push('updated_at = ?');
-  params.push(new Date().toISOString(), propId);
+  params.push(toSqlDate(new Date()), propId);
 
-  db.prepare(`UPDATE properties SET ${updates.join(', ')} WHERE id = ?`).run(...params);
-  const updated = db.prepare('SELECT * FROM properties WHERE id = ?').get(propId);
-  logAudit(req.user.id, 'PROPERTY_UPDATE', 'property', propId, `Updated listing "${updated.title}"`);
+  await execute(`UPDATE properties SET ${updates.join(', ')} WHERE id = ?`, params);
+  const updated = await queryOne('SELECT * FROM properties WHERE id = ?', [propId]);
+  await logAudit(req.user.id, 'PROPERTY_UPDATE', 'property', propId, `Updated listing "${updated.title}"`);
   res.json({ property: { ...updated, amenities: safeParseAmenities(updated.amenities_json) } });
-});
+}));
 
-app.delete('/api/owner/properties/:id', requireRole('owner', 'admin'), (req, res) => {
+app.delete('/api/owner/properties/:id', requireRole('owner', 'admin'), asyncRoute(async (req, res) => {
   const propId = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM properties WHERE id = ?').get(propId);
+  const existing = await queryOne('SELECT * FROM properties WHERE id = ?', [propId]);
   if (!existing) return res.status(404).json({ error: 'Property not found.' });
   if (req.user.role !== 'admin' && existing.owner_id !== req.user.id) {
     return res.status(403).json({ error: 'You can only delete your own listings.' });
   }
-  db.prepare('DELETE FROM properties WHERE id = ?').run(propId);
-  logAudit(req.user.id, 'PROPERTY_DELETE', 'property', propId, `Deleted listing "${existing.title}"`);
+  await execute('DELETE FROM properties WHERE id = ?', [propId]);
+  await logAudit(req.user.id, 'PROPERTY_DELETE', 'property', propId, `Deleted listing "${existing.title}"`);
   res.json({ ok: true });
-});
+}));
 
-function decideBookingHandler(req, res) {
+async function decideBookingHandler(req, res) {
   const reqId = Number(req.params.id);
   const { status, owner_note } = req.body || {};
   if (!['approved', 'rejected'].includes(status)) {
     return res.status(400).json({ error: 'Decision must be approved or rejected.' });
   }
-  const row = db.prepare(`
-    SELECT b.*, p.owner_id, p.title AS property_title
-    FROM bookings b JOIN properties p ON p.id = b.property_id WHERE b.id = ?
-  `).get(reqId);
+  const row = await queryOne(
+    'SELECT b.*, p.owner_id, p.title AS property_title FROM bookings b JOIN properties p ON p.id = b.property_id WHERE b.id = ?',
+    [reqId]
+  );
   if (!row) return res.status(404).json({ error: 'Booking not found.' });
   if (req.user.role !== 'admin' && row.owner_id !== req.user.id) {
     return res.status(403).json({ error: 'You can only decide bookings for your own properties.' });
   }
 
-  const now = new Date().toISOString();
-  db.prepare('UPDATE bookings SET status = ?, owner_note = ?, decided_at = ? WHERE id = ?').run(
-    status, String(owner_note || '').trim().slice(0, 600), now, reqId
-  );
+  const now = toSqlDate(new Date());
+  const updated = await withTransaction(async (tx) => {
+    await tx.execute(
+      'UPDATE bookings SET status = ?, owner_note = ?, decided_at = ? WHERE id = ?',
+      [status, String(owner_note || '').trim().slice(0, 600), now, reqId]
+    );
+    if (status === 'approved' && row.request_type === 'tenancy') {
+      await tx.execute("UPDATE properties SET availability = 'Unavailable', updated_at = ? WHERE id = ?", [now, row.property_id]);
+    }
+    return tx.queryOne('SELECT * FROM bookings WHERE id = ?', [reqId]);
+  });
 
-  // Confirming a tenancy booking automatically marks the property Unavailable! (Workflow F)
-  if (status === 'approved' && row.request_type === 'tenancy') {
-    db.prepare("UPDATE properties SET availability = 'Unavailable', updated_at = ? WHERE id = ?").run(now, row.property_id);
-  }
-
-  createNotification(
+  await createNotification(
     row.tenant_id,
     'booking',
     `Booking ${status === 'approved' ? 'Confirmed' : 'Rejected'}`,
     `Your ${row.request_type} request for "${row.property_title}" was ${status}.${owner_note ? ` Note: ${owner_note}` : ''}`,
     '#/dashboard/bookings'
   );
-  logAudit(req.user.id, status === 'approved' ? 'BOOKING_APPROVE' : 'BOOKING_REJECT', 'booking', reqId, `${status.toUpperCase()} booking #${reqId} for "${row.property_title}"`);
-  const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(reqId);
+  await logAudit(req.user.id, status === 'approved' ? 'BOOKING_APPROVE' : 'BOOKING_REJECT', 'booking', reqId, `${status.toUpperCase()} booking #${reqId} for "${row.property_title}"`);
   res.json({ request: updated, booking: updated });
 }
 
-app.patch('/api/owner/requests/:id/decision', requireRole('owner', 'admin'), decideBookingHandler);
-app.patch('/api/owner/bookings/:id/decision', requireRole('owner', 'admin'), decideBookingHandler);
+app.patch('/api/owner/requests/:id/decision', requireRole('owner', 'admin'), asyncRoute(decideBookingHandler));
+app.patch('/api/owner/bookings/:id/decision', requireRole('owner', 'admin'), asyncRoute(decideBookingHandler));
 
 // =======================
 // Admin Portal (Strictly Admin role!)
 // =======================
-app.get('/api/admin/overview', requireRole('admin'), (req, res) => {
-  const verifications = db.prepare(`
-    SELECT v.*, u.name AS user_name, u.email AS user_email, u.phone AS user_phone,
-      u.role AS user_role, u.verification_status AS user_status,
-      p.title AS property_title, r.name AS reviewer_name
-    FROM verifications v
-    JOIN users u ON u.id = v.user_id
-    LEFT JOIN properties p ON p.id = v.property_id
-    LEFT JOIN users r ON r.id = v.reviewed_by
-    ORDER BY CASE v.status WHEN 'pending_review' THEN 0 WHEN 'action_required' THEN 1 ELSE 2 END, v.submitted_at DESC
-  `).all().map(formatVerificationRow);
+app.get('/api/admin/overview', requireRole('admin'), asyncRoute(async (req, res) => {
+  const [rawVerifications, tenancyProofs, properties, users, bookings, reviews, payments] = await Promise.all([
+    query(`
+      SELECT v.*, u.name AS user_name, u.email AS user_email, u.phone AS user_phone,
+        u.role AS user_role, u.verification_status AS user_status,
+        p.title AS property_title, r.name AS reviewer_name
+      FROM verifications v
+      JOIN users u ON u.id = v.user_id
+      LEFT JOIN properties p ON p.id = v.property_id
+      LEFT JOIN users r ON r.id = v.reviewed_by
+      ORDER BY CASE v.status WHEN 'pending_review' THEN 0 WHEN 'action_required' THEN 1 ELSE 2 END, v.submitted_at DESC
+    `),
+    query(`
+      SELECT tp.*, p.title AS property_title, p.locality, u.name AS tenant_name, u.email AS tenant_email, r.name AS reviewer_name
+      FROM tenancy_proofs tp
+      JOIN properties p ON p.id = tp.property_id
+      JOIN users u ON u.id = tp.tenant_id
+      LEFT JOIN users r ON r.id = tp.reviewed_by
+      ORDER BY CASE tp.status WHEN 'pending_review' THEN 0 WHEN 'action_required' THEN 1 ELSE 2 END, tp.submitted_at DESC
+    `),
+    query(`
+      SELECT p.*, u.name AS owner_name, u.email AS owner_email
+      FROM properties p JOIN users u ON u.id = p.owner_id
+      ORDER BY CASE p.verification_tier WHEN 'pending' THEN 0 WHEN 'verified' THEN 1 ELSE 2 END, p.id DESC
+    `),
+    query(`
+      SELECT id, name, email, phone, role, verification_status, email_verified, phone_verified,
+        occupation, organization, subscription_plan, is_active, created_at, updated_at
+      FROM users ORDER BY id ASC
+    `),
+    query(`
+      SELECT b.*, p.title AS property_title, p.locality, t.name AS tenant_name, o.name AS owner_name
+      FROM bookings b
+      JOIN properties p ON p.id = b.property_id
+      JOIN users t ON t.id = b.tenant_id
+      JOIN users o ON o.id = p.owner_id
+      ORDER BY b.created_at DESC
+    `),
+    query(`
+      SELECT r.*, u.name AS tenant_name, p.title AS property_title, p.locality
+      FROM reviews r
+      JOIN users u ON u.id = r.tenant_id
+      JOIN properties p ON p.id = r.property_id
+      ORDER BY CASE r.moderation_status WHEN 'pending' THEN 0 ELSE 1 END, r.created_at DESC
+    `),
+    query(`
+      SELECT sp.*, u.name AS user_name, u.email AS user_email, u.role AS user_role
+      FROM subscriptions_payments sp
+      JOIN users u ON u.id = sp.user_id
+      ORDER BY sp.created_at DESC
+    `),
+  ]);
 
-  const tenancyProofs = db.prepare(`
-    SELECT tp.*, p.title AS property_title, p.locality, u.name AS tenant_name, u.email AS tenant_email, r.name AS reviewer_name
-    FROM tenancy_proofs tp
-    JOIN properties p ON p.id = tp.property_id
-    JOIN users u ON u.id = tp.tenant_id
-    LEFT JOIN users r ON r.id = tp.reviewed_by
-    ORDER BY CASE tp.status WHEN 'pending_review' THEN 0 WHEN 'action_required' THEN 1 ELSE 2 END, tp.submitted_at DESC
-  `).all();
-
-  const properties = db.prepare(`
-    SELECT p.*, u.name AS owner_name, u.email AS owner_email
-    FROM properties p JOIN users u ON u.id = p.owner_id
-    ORDER BY CASE p.verification_tier WHEN 'pending' THEN 0 WHEN 'verified' THEN 1 ELSE 2 END, p.id DESC
-  `).all();
-
-  const users = db.prepare(`
-    SELECT id, name, email, phone, role, verification_status, email_verified, phone_verified,
-      occupation, organization, subscription_plan, is_active, created_at
-    FROM users ORDER BY id ASC
-  `).all();
-
-  const bookings = db.prepare(`
-    SELECT b.*, p.title AS property_title, p.locality, t.name AS tenant_name, o.name AS owner_name
-    FROM bookings b
-    JOIN properties p ON p.id = b.property_id
-    JOIN users t ON t.id = b.tenant_id
-    JOIN users o ON o.id = p.owner_id
-    ORDER BY b.created_at DESC
-  `).all();
-
-  const reviews = db.prepare(`
-    SELECT r.*, u.name AS tenant_name, p.title AS property_title, p.locality
-    FROM reviews r
-    JOIN users u ON u.id = r.tenant_id
-    JOIN properties p ON p.id = r.property_id
-    ORDER BY CASE r.moderation_status WHEN 'pending' THEN 0 ELSE 1 END, r.created_at DESC
-  `).all();
-
-  const payments = db.prepare(`
-    SELECT sp.*, u.name AS user_name, u.email AS user_email, u.role AS user_role
-    FROM subscriptions_payments sp
-    JOIN users u ON u.id = sp.user_id
-    ORDER BY sp.created_at DESC
-  `).all();
+  const verifications = rawVerifications.map(formatVerificationRow);
 
   const stats = {
     total_users: users.length,
@@ -1791,9 +1881,9 @@ app.get('/api/admin/overview', requireRole('admin'), (req, res) => {
     payments,
     audit_logs: getRecentAuditLogs(80),
   });
-});
+}));
 
-function reviewVerificationHandler(req, res) {
+async function reviewVerificationHandler(req, res) {
   const verifId = Number(req.params.id);
   const rawStatus = String(req.body?.status || '').toLowerCase();
   const status = rawStatus === 'approved' ? 'verified' : rawStatus;
@@ -1807,31 +1897,34 @@ function reviewVerificationHandler(req, res) {
     return res.status(400).json({ error: 'A rejection reason is required when rejecting verification.' });
   }
 
-  const record = db.prepare('SELECT * FROM verifications WHERE id = ?').get(verifId);
+  const record = await queryOne('SELECT * FROM verifications WHERE id = ?', [verifId]);
   if (!record) return res.status(404).json({ error: 'Verification request not found.' });
 
-  const now = new Date().toISOString();
-  db.prepare(`
-    UPDATE verifications
-    SET status = ?, admin_remarks = ?, rejection_reason = ?, reviewed_by = ?, reviewed_at = ?
-    WHERE id = ?
-  `).run(status, adminRemarks, status === 'rejected' ? rejectionReason : '', req.user.id, now, verifId);
-
-  // Sync user's identity verification status ONLY for identity verification (keeps ownership & property separate!)
-  if (record.verification_kind === 'identity') {
-    db.prepare(`
-      UPDATE users
-      SET verification_status = ?, verification_note = ?, rejection_reason = ?, verified_by = ?, verified_at = ?
-      WHERE id = ?
-    `).run(
-      status,
-      adminRemarks || (status === 'verified' ? 'Identity verified by RentTrust Admin.' : status === 'action_required' ? 'Additional documents requested by Admin.' : ''),
-      status === 'rejected' ? rejectionReason : '',
-      req.user.id,
-      status === 'verified' ? now : null,
-      record.user_id
+  const now = toSqlDate(new Date());
+  await withTransaction(async (tx) => {
+    await tx.execute(
+      `UPDATE verifications
+       SET status = ?, admin_remarks = ?, rejection_reason = ?, reviewed_by = ?, reviewed_at = ?
+       WHERE id = ?`,
+      [status, adminRemarks, status === 'rejected' ? rejectionReason : '', req.user.id, now, verifId]
     );
-  }
+    if (record.verification_kind === 'identity') {
+      await tx.execute(
+        `UPDATE users
+         SET verification_status = ?, verification_note = ?, rejection_reason = ?, verified_by = ?, verified_at = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          status,
+          adminRemarks || (status === 'verified' ? 'Identity verified by RentTrust Admin.' : status === 'action_required' ? 'Additional documents requested by Admin.' : ''),
+          status === 'rejected' ? rejectionReason : '',
+          req.user.id,
+          status === 'verified' ? now : null,
+          now,
+          record.user_id,
+        ]
+      );
+    }
+  });
 
   const notifTitle = status === 'verified'
     ? `${record.verification_kind === 'ownership' ? 'Ownership Proof' : 'Identity'} Verified!`
@@ -1844,21 +1937,21 @@ function reviewVerificationHandler(req, res) {
       ? `Reason: ${rejectionReason}`
       : (adminRemarks || 'Please upload the requested supporting documents.');
 
-  createNotification(
+  await createNotification(
     record.user_id,
     'verification',
     notifTitle,
     notifMsg,
     record.role === 'owner' ? '#/owner/verification' : '#/dashboard/verification'
   );
-  logAudit(req.user.id, `VERIFICATION_${status.toUpperCase()}`, 'verification', verifId, `Set #${verifId} (${record.role} ${record.verification_kind}) to ${status}. ${rejectionReason || adminRemarks}`);
+  await logAudit(req.user.id, `VERIFICATION_${status.toUpperCase()}`, 'verification', verifId, `Set #${verifId} (${record.role} ${record.verification_kind}) to ${status}. ${rejectionReason || adminRemarks}`);
   res.json({ ok: true, status });
 }
 
-app.patch('/api/admin/verifications/:id/review', requireRole('admin'), reviewVerificationHandler);
-app.patch('/api/admin/documents/:id/review', requireRole('admin'), reviewVerificationHandler);
+app.patch('/api/admin/verifications/:id/review', requireRole('admin'), asyncRoute(reviewVerificationHandler));
+app.patch('/api/admin/documents/:id/review', requireRole('admin'), asyncRoute(reviewVerificationHandler));
 
-app.patch('/api/admin/tenancy-proofs/:id/review', requireRole('admin'), (req, res) => {
+app.patch('/api/admin/tenancy-proofs/:id/review', requireRole('admin'), asyncRoute(async (req, res) => {
   const proofId = Number(req.params.id);
   const status = String(req.body?.status || '').toLowerCase();
   if (!['verified', 'rejected', 'action_required'].includes(status)) {
@@ -1869,15 +1962,16 @@ app.patch('/api/admin/tenancy-proofs/:id/review', requireRole('admin'), (req, re
   if (status === 'rejected' && !rejectionReason) {
     return res.status(400).json({ error: 'Rejection reason is required.' });
   }
-  const proof = db.prepare('SELECT tp.*, p.title FROM tenancy_proofs tp JOIN properties p ON p.id = tp.property_id WHERE tp.id = ?').get(proofId);
+  const proof = await queryOne('SELECT tp.*, p.title FROM tenancy_proofs tp JOIN properties p ON p.id = tp.property_id WHERE tp.id = ?', [proofId]);
   if (!proof) return res.status(404).json({ error: 'Tenancy proof not found.' });
 
-  const now = new Date().toISOString();
-  db.prepare(`
-    UPDATE tenancy_proofs SET status = ?, admin_remarks = ?, rejection_reason = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?
-  `).run(status, adminRemarks, status === 'rejected' ? rejectionReason : '', req.user.id, now, proofId);
+  const now = toSqlDate(new Date());
+  await execute(
+    'UPDATE tenancy_proofs SET status = ?, admin_remarks = ?, rejection_reason = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?',
+    [status, adminRemarks, status === 'rejected' ? rejectionReason : '', req.user.id, now, proofId]
+  );
 
-  createNotification(
+  await createNotification(
     proof.tenant_id,
     'verification',
     `Tenancy Proof ${status === 'verified' ? 'Verified' : status === 'rejected' ? 'Rejected' : 'Needs Action'}`,
@@ -1886,64 +1980,94 @@ app.patch('/api/admin/tenancy-proofs/:id/review', requireRole('admin'), (req, re
       : (rejectionReason || adminRemarks || 'Please resubmit a clearer tenancy proof.'),
     '#/dashboard/tenancy-proof'
   );
-  logAudit(req.user.id, `TENANCY_PROOF_${status.toUpperCase()}`, 'tenancy_proof', proofId, `Tenancy proof #${proofId} set to ${status}.`);
+  await logAudit(req.user.id, `TENANCY_PROOF_${status.toUpperCase()}`, 'tenancy_proof', proofId, `Tenancy proof #${proofId} set to ${status}.`);
   res.json({ ok: true, status });
-});
+}));
 
-app.patch('/api/admin/reviews/:id/moderate', requireRole('admin'), (req, res) => {
+app.patch('/api/admin/reviews/:id/moderate', requireRole('admin'), asyncRoute(async (req, res) => {
   const reviewId = Number(req.params.id);
   const status = String(req.body?.moderation_status || req.body?.status || '').toLowerCase();
   if (!['published', 'rejected', 'pending'].includes(status)) {
     return res.status(400).json({ error: 'Moderation status must be published, rejected, or pending.' });
   }
   const note = String(req.body?.admin_note || '').trim().slice(0, 400);
-  const review = db.prepare('SELECT r.*, p.title AS prop_title, p.owner_id FROM reviews r JOIN properties p ON p.id = r.property_id WHERE r.id = ?').get(reviewId);
+  const review = await queryOne('SELECT r.*, p.title AS prop_title, p.owner_id FROM reviews r JOIN properties p ON p.id = r.property_id WHERE r.id = ?', [reviewId]);
   if (!review) return res.status(404).json({ error: 'Review not found.' });
 
-  db.prepare('UPDATE reviews SET moderation_status = ?, admin_note = ? WHERE id = ?').run(status, note, reviewId);
-  createNotification(review.tenant_id, 'review', `Review ${status === 'published' ? 'Published' : 'Updated'}`, `Your review for "${review.prop_title}" is now ${status}.${note ? ` Note: ${note}` : ''}`, '#/dashboard/reviews');
+  await execute('UPDATE reviews SET moderation_status = ?, admin_note = ? WHERE id = ?', [status, note, reviewId]);
+  await createNotification(review.tenant_id, 'review', `Review ${status === 'published' ? 'Published' : 'Updated'}`, `Your review for "${review.prop_title}" is now ${status}.${note ? ` Note: ${note}` : ''}`, '#/dashboard/reviews');
   if (status === 'published') {
-    createNotification(review.owner_id, 'review', 'New Published Review', `A verified tenant review was published for "${review.prop_title}".`, '#/owner/reviews');
+    await createNotification(review.owner_id, 'review', 'New Published Review', `A verified tenant review was published for "${review.prop_title}".`, '#/owner/reviews');
   }
-  logAudit(req.user.id, `REVIEW_${status.toUpperCase()}`, 'review', reviewId, `Moderated review #${reviewId} -> ${status}`);
+  await logAudit(req.user.id, `REVIEW_${status.toUpperCase()}`, 'review', reviewId, `Moderated review #${reviewId} -> ${status}`);
   res.json({ ok: true, moderation_status: status });
-});
+}));
 
-app.patch('/api/admin/properties/:id/verify', requireRole('admin'), (req, res) => {
+app.patch('/api/admin/properties/:id/verify', requireRole('admin'), asyncRoute(async (req, res) => {
   const propId = Number(req.params.id);
   const { verification_tier, verification_note } = req.body || {};
   if (!['verified', 'rejected', 'sample', 'pending'].includes(verification_tier)) {
     return res.status(400).json({ error: 'Invalid verification tier.' });
   }
-  const prop = db.prepare('SELECT * FROM properties WHERE id = ?').get(propId);
+  const prop = await queryOne('SELECT * FROM properties WHERE id = ?', [propId]);
   if (!prop) return res.status(404).json({ error: 'Property not found.' });
   const note = String(verification_note || '').trim().slice(0, 500);
-  db.prepare('UPDATE properties SET verification_tier = ?, verification_note = ?, updated_at = ? WHERE id = ?').run(verification_tier, note, new Date().toISOString(), propId);
-  createNotification(prop.owner_id, 'verification', `Property Listing: ${verification_tier}`, `"${prop.title}" was marked ${verification_tier}.${note ? ` ${note}` : ''}`, '#/owner/properties');
-  logAudit(req.user.id, 'PROPERTY_VERIFY', 'property', propId, `Set "${prop.title}" tier to ${verification_tier}. ${note}`);
+  await execute('UPDATE properties SET verification_tier = ?, verification_note = ?, updated_at = ? WHERE id = ?', [verification_tier, note, toSqlDate(new Date()), propId]);
+  await createNotification(prop.owner_id, 'verification', `Property Listing: ${verification_tier}`, `"${prop.title}" was marked ${verification_tier}.${note ? ` ${note}` : ''}`, '#/owner/properties');
+  await logAudit(req.user.id, 'PROPERTY_VERIFY', 'property', propId, `Set "${prop.title}" tier to ${verification_tier}. ${note}`);
   res.json({ ok: true, verification_tier });
-});
+}));
 
-app.patch('/api/admin/users/:id/status', requireRole('admin'), (req, res) => {
+app.patch('/api/admin/users/:id/status', requireRole('admin'), asyncRoute(async (req, res) => {
   const userId = Number(req.params.id);
   if (userId === req.user.id) return res.status(400).json({ error: 'You cannot deactivate your own admin account.' });
-  const target = db.prepare('SELECT id, name, is_active FROM users WHERE id = ?').get(userId);
+  const target = await queryOne('SELECT id, name, is_active FROM users WHERE id = ?', [userId]);
   if (!target) return res.status(404).json({ error: 'User not found.' });
   const nextActive = req.body && typeof req.body.is_active === 'boolean' ? (req.body.is_active ? 1 : 0) : (target.is_active ? 0 : 1);
-  db.prepare('UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?').run(nextActive, new Date().toISOString(), userId);
-  logAudit(req.user.id, nextActive ? 'USER_ACTIVATE' : 'USER_DEACTIVATE', 'user', userId, `${nextActive ? 'Activated' : 'Deactivated'} user ${target.name}`);
+  await execute('UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?', [nextActive, toSqlDate(new Date()), userId]);
+  await logAudit(req.user.id, nextActive ? 'USER_ACTIVATE' : 'USER_DEACTIVATE', 'user', userId, `${nextActive ? 'Activated' : 'Deactivated'} user ${target.name}`);
   res.json({ ok: true, is_active: Boolean(nextActive) });
-});
+}));
 
 app.use('/api/*', (_, res) => res.status(404).json({ error: 'API endpoint not found.' }));
 app.get('*', (_, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
 app.use((err, req, res, next) => {
   console.error('Server error:', err);
   if (res.headersSent) return next(err);
+  const code = err && err.code;
+  if (code === 'ER_DUP_ENTRY') {
+    return res.status(409).json({ error: 'A record with that unique value already exists.' });
+  }
+  if (['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'PROTOCOL_CONNECTION_LOST', 'ECONNRESET', 'ER_ACCESS_DENIED_ERROR', 'ER_BAD_DB_ERROR'].includes(code)) {
+    return res.status(503).json({ error: normalizeError(err) });
+  }
   res.status(500).json({ error: 'An unexpected server error occurred.' });
 });
 
 const PORT = Number(process.env.PORT) || 3000;
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`RentTrust Platform server running at http://localhost:${PORT}`);
-});
+
+async function startServer() {
+  try {
+    const dbInfo = await connectAndInit();
+    console.log(`MySQL 8 connected: ${dbInfo.database} @ ${dbInfo.host}:${dbInfo.port} (v${dbInfo.version})`);
+    await seed();
+    const server = app.listen(PORT, '0.0.0.0', () => {
+      console.log(`RentTrust Platform server running at http://localhost:${PORT} (Database: MySQL 8 / ${dbInfo.database})`);
+    });
+
+    const shutdown = async () => {
+      server.close(async () => {
+        await closeDb();
+        process.exit(0);
+      });
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+  } catch (err) {
+    console.error('FATAL: MySQL database connection failed. RentTrust refuses to fall back to SQLite.');
+    console.error(err.message);
+    process.exit(1);
+  }
+}
+
+startServer();

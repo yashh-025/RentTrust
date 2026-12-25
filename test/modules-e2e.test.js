@@ -1,23 +1,9 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const net = require('node:net');
-const os = require('node:os');
-const path = require('node:path');
 const { after, before, test } = require('node:test');
-const { DatabaseSync } = require('node:sqlite');
+const mysql = require('mysql2/promise');
+const { startTestServer } = require('./helpers/mysql-test-env');
 
-const root = path.join(__dirname, '..');
-let server, port, dataDirectory, baseUrl;
-
-async function getAvailablePort() {
-  const listener = net.createServer();
-  await new Promise((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve); });
-  const { port: p } = listener.address();
-  await new Promise((resolve, reject) => listener.close((e) => e ? reject(e) : resolve()));
-  return p;
-}
+let env, baseUrl;
 
 async function req(pathname, { method = 'GET', body, token } = {}) {
   const headers = {};
@@ -35,39 +21,25 @@ async function req(pathname, { method = 'GET', body, token } = {}) {
 }
 
 before(async () => {
-  dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'renttrust-workflows-e2e-'));
-  port = await getAvailablePort();
-  baseUrl = `http://127.0.0.1:${port}`;
-  server = spawn(process.execPath, ['server/index.js'], {
-    cwd: root,
-    env: {
-      ...process.env, NODE_ENV: 'test', PORT: String(port),
-      RENTTRUST_SECRET: crypto.randomBytes(32).toString('hex'),
-      RENTTRUST_DEV_OTP: 'true', PHONE_OTP_CHANNEL: 'whatsapp',
-      RENTTRUST_DATA_DIR: path.join(dataDirectory, 'data'),
-      RENTTRUST_UPLOAD_DIR: path.join(dataDirectory, 'uploads'),
-    },
-    stdio: 'ignore',
-  });
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    if (server.exitCode !== null) throw new Error(`Server exited with ${server.exitCode}`);
-    try { const r = await fetch(`${baseUrl}/api/health`); if (r.ok) return; } catch {}
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error('Test server timed out.');
+  env = await startTestServer('e2e');
+  baseUrl = env.baseUrl;
 });
 
-after(() => {
-  if (server && server.exitCode === null) server.kill('SIGTERM');
-  if (dataDirectory) fs.rmSync(dataDirectory, { recursive: true, force: true });
+after(async () => {
+  if (env) await env.cleanup();
 });
 
-test('compact 9-table database schema and full Workflows A-I pass end-to-end', async () => {
-  // Check EXACTLY 9 main SQLite tables
-  const db = new DatabaseSync(path.join(dataDirectory, 'data', 'renttrust.db'));
-  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((t) => t.name);
-  db.close();
+test('compact 9-table MySQL 8 schema, bcrypt hashes, and full Workflows A-I pass end-to-end', async () => {
+  // Confirm active database engine is MySQL 8
+  const health = await req('/api/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.body.database, 'mysql');
+  assert.equal(health.body.db_name, env.dbName);
+
+  // Check EXACTLY 9 main MySQL tables + bcrypt password hashes
+  const conn = await mysql.createConnection(env.dbConfig);
+  const [tableRows] = await conn.query('SHOW TABLES');
+  const tables = tableRows.map((r) => Object.values(r)[0]).sort();
   assert.deepEqual(tables, [
     'bookings',
     'favourites',
@@ -79,6 +51,12 @@ test('compact 9-table database schema and full Workflows A-I pass end-to-end', a
     'users',
     'verifications',
   ]);
+  const [hashRows] = await conn.query('SELECT email, password_hash FROM users');
+  await conn.end();
+  assert.ok(hashRows.length >= 6);
+  for (const row of hashRows) {
+    assert.match(row.password_hash, /^\$2[aby]\$\d{2}\$/, `Expected bcrypt hash for ${row.email}`);
+  }
 
   // Workflow C: Role-based login enforcement & email/mobile login
   assert.equal((await req('/api/auth/login', { method: 'POST', body: { identifier: 'owner@renttrust.in', password: 'Owner@123', expected_role: 'tenant' } })).status, 403);

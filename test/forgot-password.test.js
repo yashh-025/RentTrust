@@ -1,22 +1,8 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const net = require('node:net');
-const os = require('node:os');
-const path = require('node:path');
 const { after, before, test } = require('node:test');
+const { startTestServer } = require('./helpers/mysql-test-env');
 
-const root = path.join(__dirname, '..');
-let server, port, dataDirectory, baseUrl;
-
-async function getAvailablePort() {
-  const listener = net.createServer();
-  await new Promise((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve); });
-  const { port: p } = listener.address();
-  await new Promise((resolve, reject) => listener.close((e) => e ? reject(e) : resolve()));
-  return p;
-}
+let env, baseUrl;
 
 async function req(pathname, { method = 'GET', body } = {}) {
   const res = await fetch(`${baseUrl}${pathname}`, {
@@ -28,32 +14,12 @@ async function req(pathname, { method = 'GET', body } = {}) {
 }
 
 before(async () => {
-  dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'renttrust-forgot-password-'));
-  port = await getAvailablePort();
-  baseUrl = `http://127.0.0.1:${port}`;
-  server = spawn(process.execPath, ['server/index.js'], {
-    cwd: root,
-    env: {
-      ...process.env, NODE_ENV: 'test', PORT: String(port),
-      RENTTRUST_SECRET: crypto.randomBytes(32).toString('hex'),
-      RENTTRUST_DEV_OTP: 'true', PHONE_OTP_CHANNEL: 'whatsapp',
-      RENTTRUST_DATA_DIR: path.join(dataDirectory, 'data'),
-      RENTTRUST_UPLOAD_DIR: path.join(dataDirectory, 'uploads'),
-    },
-    stdio: 'ignore',
-  });
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    if (server.exitCode !== null) throw new Error(`Server exited with ${server.exitCode}`);
-    try { const r = await fetch(`${baseUrl}/api/health`); if (r.ok) return; } catch {}
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error('Test server timed out.');
+  env = await startTestServer('forgot');
+  baseUrl = env.baseUrl;
 });
 
-after(() => {
-  if (server && server.exitCode === null) server.kill('SIGTERM');
-  if (dataDirectory) fs.rmSync(dataDirectory, { recursive: true, force: true });
+after(async () => {
+  if (env) await env.cleanup();
 });
 
 test('forgot password works securely for Tenant, Owner, AND Admin via email or mobile/WhatsApp', async () => {

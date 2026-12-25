@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { db, logAudit } = require('./db');
+const { queryOne, execute, connectAndInit, closeDb, toSqlDate, logAudit } = require('./db');
 const { hashPassword } = require('./auth');
 const { DOC_UPLOAD_DIR } = require('./storage');
 
@@ -35,21 +35,23 @@ function ensureSampleDocFile(filename, content) {
   }
 }
 
-function seed() {
-  const existingUsers = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
-  if (existingUsers > 0) {
+async function seed() {
+  const countRow = await queryOne('SELECT COUNT(*) AS count FROM users');
+  if (Number(countRow?.count || 0) > 0) {
     console.log('Database already seeded. Skipping.');
     return;
   }
 
-  const now = new Date().toISOString();
-  const insertUser = db.prepare(`
-    INSERT INTO users (name, email, phone, password_hash, role, verification_status, verification_note, occupation, is_active, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-  `);
+  const now = toSqlDate(new Date());
+  const insertUserSql = `
+    INSERT INTO users (
+      name, email, phone, password_hash, role, verification_status, verification_note,
+      occupation, notification_prefs_json, auth_challenges_json, is_active, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', 1, ?, ?)
+  `;
 
   // Keep the shared demo passwords local-only; production accounts get random passwords.
-  const adminRes = insertUser.run(
+  const adminRes = await execute(insertUserSql, [
     'Meera Kulkarni',
     ADMIN_EMAIL,
     '+91 98220 00001',
@@ -58,11 +60,12 @@ function seed() {
     'verified',
     'Authorised RentTrust platform administrator.',
     'Trust & Safety Lead',
-    now
-  );
-  const adminId = Number(adminRes.lastInsertRowid);
+    now,
+    now,
+  ]);
+  const adminId = Number(adminRes.insertId);
 
-  const owner1Res = insertUser.run(
+  const owner1Res = await execute(insertUserSql, [
     'Rajesh Deshmukh',
     'owner@renttrust.in',
     '+91 98221 44120',
@@ -71,11 +74,12 @@ function seed() {
     'verified',
     'Ownership proof verified for Pune listings.',
     'Property Owner · Kothrud',
-    now
-  );
-  const owner1Id = Number(owner1Res.lastInsertRowid);
+    now,
+    now,
+  ]);
+  const owner1Id = Number(owner1Res.insertId);
 
-  const owner2Res = insertUser.run(
+  const owner2Res = await execute(insertUserSql, [
     'Snehal Joshi',
     'snehal.owner@renttrust.in',
     '+91 98223 55890',
@@ -84,11 +88,12 @@ function seed() {
     'verified',
     'Ownership proof verified for Karve Nagar & Warje.',
     'Property Owner · Karve Nagar',
-    now
-  );
-  const owner2Id = Number(owner2Res.lastInsertRowid);
+    now,
+    now,
+  ]);
+  const owner2Id = Number(owner2Res.insertId);
 
-  const tenantVerifiedRes = insertUser.run(
+  const tenantVerifiedRes = await execute(insertUserSql, [
     'Aarav Patil',
     'tenant@renttrust.in',
     '+91 97654 11223',
@@ -97,11 +102,12 @@ function seed() {
     'verified',
     'Government ID and employment letter verified by RentTrust team.',
     'Software Engineer, Hinjewadi IT Park',
-    now
-  );
-  const tenantVerifiedId = Number(tenantVerifiedRes.lastInsertRowid);
+    now,
+    now,
+  ]);
+  const tenantVerifiedId = Number(tenantVerifiedRes.insertId);
 
-  const tenantPendingRes = insertUser.run(
+  const tenantPendingRes = await execute(insertUserSql, [
     'Priya Nair',
     'priya.tenant@renttrust.in',
     '+91 97654 88990',
@@ -110,11 +116,12 @@ function seed() {
     'pending_review',
     'Document uploaded and queued for admin review.',
     'M.Tech Student, MIT-WPU Kothrud',
-    now
-  );
-  const tenantPendingId = Number(tenantPendingRes.lastInsertRowid);
+    now,
+    now,
+  ]);
+  const tenantPendingId = Number(tenantPendingRes.insertId);
 
-  const tenantNewRes = insertUser.run(
+  await execute(insertUserSql, [
     'Rohan Gokhale',
     'rohan.tenant@renttrust.in',
     '+91 98500 33445',
@@ -123,9 +130,9 @@ function seed() {
     'not_verified',
     '',
     'Product Designer',
-    now
-  );
-  const tenantNewId = Number(tenantNewRes.lastInsertRowid);
+    now,
+    now,
+  ]);
 
   // Sample verification documents on disk (plain text summary receipts for preview)
   ensureSampleDocFile(
@@ -145,34 +152,34 @@ function seed() {
     'RENTTRUST TENANCY PROOF\nTenant: Aarav Patil\nProperty: Bhusari Colony Verified 2BHK\nDocument: Leave & License Registration Receipt\nStatus: Verified.'
   );
 
-  const insertVerif = db.prepare(`
+  const insertVerifSql = `
     INSERT INTO verifications (
       user_id, role, verification_kind, legal_name, email, phone, occupation, organization, current_address,
       property_address, doc_type, doc_number_masked, original_filename, stored_filename, mime_type, size_bytes,
       status, admin_remarks, reviewed_by, reviewed_at, submitted_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  `;
 
-  insertVerif.run(
+  await execute(insertVerifSql, [
     tenantVerifiedId, 'tenant', 'identity', 'Aarav Patil', 'tenant@renttrust.in', '+91 97654 11223',
     'Software Engineer', 'Hinjewadi IT Park', 'Kothrud, Pune, Maharashtra', '',
     'aadhaar', 'XXXX-XXXX-4821', 'aarav_aadhaar_masked.txt', 'sample-aarav-aadhaar.txt', 'text/plain', 185,
-    'verified', 'Identity and current address verified clearly.', adminId, now, now
-  );
+    'verified', 'Identity and current address verified clearly.', adminId, now, now,
+  ]);
 
-  insertVerif.run(
+  await execute(insertVerifSql, [
     tenantPendingId, 'tenant', 'identity', 'Priya Nair', 'priya.tenant@renttrust.in', '+91 97654 88990',
     'Student', 'MIT-WPU Kothrud', 'Karve Nagar, Pune, Maharashtra', '',
     'voter_id', 'XXXX1114', 'priya_id_card.txt', 'sample-priya-college-id.txt', 'text/plain', 162,
-    'pending_review', '', null, null, now
-  );
+    'pending_review', '', null, null, now,
+  ]);
 
-  insertVerif.run(
+  await execute(insertVerifSql, [
     owner1Id, 'owner', 'ownership', 'Rajesh Deshmukh', 'owner@renttrust.in', '+91 98221 44120',
     'Property Owner', 'Deshmukh Estates', 'Kothrud, Pune', 'Right Bhusari Colony, Paud Road, Kothrud, Pune',
     'ownership_proof', 'INDX-XXXX-2024', 'rajesh_index2_summary.txt', 'sample-rajesh-ownership.txt', 'text/plain', 190,
-    'verified', 'Property ownership record verified independently of identity.', adminId, now, now
-  );
+    'verified', 'Property ownership record verified independently of identity.', adminId, now, now,
+  ]);
 
   // 15 exact free-to-browse sample listings from the Figma Make design + 6 verified Pune listings
   const listings = [
@@ -628,21 +635,21 @@ function seed() {
     },
   ];
 
-  const insertProperty = db.prepare(`
+  const insertPropertySql = `
     INSERT INTO properties (
       owner_id, title, slug, locality, city, address, category, property_type,
       furnishing, rent_monthly, deposit, area_sqft, bedrooms, bathrooms,
       floor_info, preferred_tenant, availability, verification_tier, verification_note,
       image_url, description, amenities_json, contact_phone, contact_email, created_at, updated_at
     ) VALUES (?, ?, ?, ?, 'Pune', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  `;
 
   const propertyIds = {};
   for (const item of listings) {
     const owner = item.owner_id === owner1Id
       ? { phone: '+91 98221 44120', email: 'owner@renttrust.in' }
       : { phone: '+91 98223 55890', email: 'snehal.owner@renttrust.in' };
-    const res = insertProperty.run(
+    const res = await execute(insertPropertySql, [
       item.owner_id,
       item.title,
       slugify(item.title),
@@ -667,18 +674,18 @@ function seed() {
       owner.phone,
       owner.email,
       now,
-      now
-    );
-    propertyIds[item.title] = Number(res.lastInsertRowid);
+      now,
+    ]);
+    propertyIds[item.title] = Number(res.insertId);
   }
 
-  // Seed bookings (one approved tenancy so Aarav has protected review access & sample review!)
-  const insertBooking = db.prepare(`
+  // Seed bookings (one approved tenancy so Aarav has protected review access & sample review)
+  const insertBookingSql = `
     INSERT INTO bookings (property_id, tenant_id, request_type, move_in_date, duration_months, message, status, owner_note, decided_at, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  `;
 
-  const approvedReq1 = insertBooking.run(
+  const approvedReq1 = await execute(insertBookingSql, [
     propertyIds['Bhusari Colony Verified 2BHK'],
     tenantVerifiedId,
     'tenancy',
@@ -688,10 +695,10 @@ function seed() {
     'approved',
     'Welcome Aarav! Your profile is verified. Let us meet Saturday 11 AM for keys and agreement.',
     now,
-    now
-  );
+    now,
+  ]);
 
-  insertBooking.run(
+  await execute(insertBookingSql, [
     propertyIds['Kothrud Depot Sunlit 1BHK'],
     tenantVerifiedId,
     'visit',
@@ -701,10 +708,10 @@ function seed() {
     'approved',
     'Approved for Sunday 4 PM visit. Call me on reaching the main gate.',
     now,
-    now
-  );
+    now,
+  ]);
 
-  insertBooking.run(
+  await execute(insertBookingSql, [
     propertyIds['Shahu Colony Executive Room'],
     tenantVerifiedId,
     'visit',
@@ -714,86 +721,98 @@ function seed() {
     'pending',
     '',
     null,
-    now
-  );
+    now,
+  ]);
 
   // Seed tenancy proof
-  const seededProof = db.prepare(`
-    INSERT INTO tenancy_proofs (booking_id, property_id, tenant_id, proof_type, original_filename, stored_filename, mime_type, size_bytes, notes, status, admin_remarks, reviewed_by, reviewed_at, submitted_at)
-    VALUES (?, ?, ?, 'rental_agreement', 'leave_license_receipt.txt', 'sample-tenancy-proof.txt', 'text/plain', 154, 'Registered agreement receipt for Bhusari Colony 2BHK.', 'verified', 'Agreement verified.', ?, ?, ?)
-  `).run(Number(approvedReq1.lastInsertRowid), propertyIds['Bhusari Colony Verified 2BHK'], tenantVerifiedId, adminId, now, now);
+  const seededProof = await execute(
+    `INSERT INTO tenancy_proofs (booking_id, property_id, tenant_id, proof_type, original_filename, stored_filename, mime_type, size_bytes, notes, status, admin_remarks, reviewed_by, reviewed_at, submitted_at)
+     VALUES (?, ?, ?, 'rental_agreement', 'leave_license_receipt.txt', 'sample-tenancy-proof.txt', 'text/plain', 154, 'Registered agreement receipt for Bhusari Colony 2BHK.', 'verified', 'Agreement verified.', ?, ?, ?)`,
+    [Number(approvedReq1.insertId), propertyIds['Bhusari Colony Verified 2BHK'], tenantVerifiedId, adminId, now, now]
+  );
 
   // Seed protected reviews tied strictly to approved bookings / tenancy proof
-  db.prepare(`
-    INSERT INTO reviews (property_id, owner_id, tenant_id, booking_id, tenancy_proof_id, target_type, rating, owner_rating, title, comment, owner_review, moderation_status, is_verified_stay, created_at)
-    VALUES (?, ?, ?, ?, ?, 'property', ?, ?, ?, ?, ?, 'published', 1, ?)
-  `).run(
-    propertyIds['Bhusari Colony Verified 2BHK'],
-    owner1Id,
-    tenantVerifiedId,
-    Number(approvedReq1.lastInsertRowid),
-    Number(seededProof.lastInsertRowid),
-    5,
-    5,
-    'Exact match to photos, super smooth approval',
-    'Everything from the sofa to the balcony matched the listing accurately. Document verification saved hours of back-and-forth with brokers.',
-    'Rajesh was responsive, transparent about society rules, and quick with handover documentation.',
-    now
+  await execute(
+    `INSERT INTO reviews (property_id, owner_id, tenant_id, booking_id, tenancy_proof_id, target_type, rating, owner_rating, title, comment, owner_review, moderation_status, is_verified_stay, created_at)
+     VALUES (?, ?, ?, ?, ?, 'property', ?, ?, ?, ?, ?, 'published', 1, ?)`,
+    [
+      propertyIds['Bhusari Colony Verified 2BHK'],
+      owner1Id,
+      tenantVerifiedId,
+      Number(approvedReq1.insertId),
+      Number(seededProof.insertId),
+      5,
+      5,
+      'Exact match to photos, super smooth approval',
+      'Everything from the sofa to the balcony matched the listing accurately. Document verification saved hours of back-and-forth with brokers.',
+      'Rajesh was responsive, transparent about society rules, and quick with handover documentation.',
+      now,
+    ]
   );
 
   // Seed subscriptions & payment records
-  const insertPay = db.prepare(`
+  const insertPaySql = `
     INSERT INTO subscriptions_payments (user_id, record_type, plan_name, billing_cycle, subscription_status, amount_inr, payment_method, payment_status, transaction_ref, receipt_number, description, valid_until, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  insertPay.run(
+  `;
+  await execute(insertPaySql, [
     tenantVerifiedId, 'payment', 'standard', 'monthly', 'active', 0, 'System', 'paid',
-    'TXN-INIT-1001', 'RT-REC-1001', 'RentTrust Standard Tenant membership activation', null, now
-  );
-  insertPay.run(
+    'TXN-INIT-1001', 'RT-REC-1001', 'RentTrust Standard Tenant membership activation', null, now,
+  ]);
+  await execute(insertPaySql, [
     owner1Id, 'payment', 'standard', 'monthly', 'active', 0, 'System', 'paid',
-    'TXN-INIT-1002', 'RT-REC-1002', 'RentTrust Standard Owner membership activation', null, now
-  );
+    'TXN-INIT-1002', 'RT-REC-1002', 'RentTrust Standard Owner membership activation', null, now,
+  ]);
 
   // Seed notifications
-  const insertNotif = db.prepare(`
+  const insertNotifSql = `
     INSERT INTO notifications (user_id, type, title, message, link, is_read, created_at)
     VALUES (?, ?, ?, ?, ?, 0, ?)
-  `);
-  insertNotif.run(
+  `;
+  await execute(insertNotifSql, [
     tenantVerifiedId, 'verification', 'Identity Verified!',
-    'Your masked Aadhaar proof was approved by Meera Kulkarni. Verified Homes are now unlocked.', '#/dashboard/verification', now
-  );
-  insertNotif.run(
+    'Your masked Aadhaar proof was approved by Meera Kulkarni. Verified Homes are now unlocked.', '#/dashboard/verification', now,
+  ]);
+  await execute(insertNotifSql, [
     tenantVerifiedId, 'booking', 'Booking Approved',
-    'Rajesh Deshmukh approved your tenancy request for Bhusari Colony Verified 2BHK.', '#/dashboard/bookings', now
-  );
-  insertNotif.run(
+    'Rajesh Deshmukh approved your tenancy request for Bhusari Colony Verified 2BHK.', '#/dashboard/bookings', now,
+  ]);
+  await execute(insertNotifSql, [
     owner1Id, 'verification', 'Ownership Proof Verified',
-    'Your property ownership proof for Bhusari Colony Verified 2BHK was approved.', '#/owner/verification', now
-  );
-  insertNotif.run(
+    'Your property ownership proof for Bhusari Colony Verified 2BHK was approved.', '#/owner/verification', now,
+  ]);
+  await execute(insertNotifSql, [
     adminId, 'verification', 'Pending Tenant Verification',
-    'Priya Nair submitted identity documents awaiting review.', '#/admin', now
-  );
+    'Priya Nair submitted identity documents awaiting review.', '#/admin', now,
+  ]);
 
   // Seed favourites for verified tenant
-  db.prepare('INSERT INTO favourites (user_id, property_id, created_at) VALUES (?, ?, ?)').run(
-    tenantVerifiedId, propertyIds['Ideal Colony Terrace Flat'], now
-  );
-  db.prepare('INSERT INTO favourites (user_id, property_id, created_at) VALUES (?, ?, ?)').run(
-    tenantVerifiedId, propertyIds['Warje Highway Residency 1BHK'], now
-  );
+  await execute('INSERT INTO favourites (user_id, property_id, created_at) VALUES (?, ?, ?)', [
+    tenantVerifiedId, propertyIds['Ideal Colony Terrace Flat'], now,
+  ]);
+  await execute('INSERT INTO favourites (user_id, property_id, created_at) VALUES (?, ?, ?)', [
+    tenantVerifiedId, propertyIds['Warje Highway Residency 1BHK'], now,
+  ]);
 
-  logAudit(adminId, 'SEED_INIT', 'system', 1, 'Seeded RentTrust 9-table DB with 21 Pune listings, demo accounts, verifications, bookings, tenancy proof, payments, and notifications.');
-  logAudit(adminId, 'VERIFICATION_APPROVE', 'user', tenantVerifiedId, 'Verified Aarav Patil identity document (Aadhaar masked).');
-  logAudit(owner1Id, 'BOOKING_APPROVE', 'booking', Number(approvedReq1.lastInsertRowid), 'Approved tenancy booking from Aarav Patil for Bhusari Colony Verified 2BHK.');
+  await logAudit(adminId, 'SEED_INIT', 'system', 1, 'Seeded RentTrust 9-table MySQL DB with 21 Pune listings, demo accounts, verifications, bookings, tenancy proof, payments, and notifications.');
+  await logAudit(adminId, 'VERIFICATION_APPROVE', 'user', tenantVerifiedId, 'Verified Aarav Patil identity document (Aadhaar masked).');
+  await logAudit(owner1Id, 'BOOKING_APPROVE', 'booking', Number(approvedReq1.insertId), 'Approved tenancy booking from Aarav Patil for Bhusari Colony Verified 2BHK.');
 
-  console.log(`Seeded RentTrust DB (9 tables): ${listings.length} properties, 6 users, 3 verifications, 3 bookings, 1 tenancy proof, 1 review.`);
+  console.log(`Seeded RentTrust MySQL DB (9 tables): ${listings.length} properties, 6 users, 3 verifications, 3 bookings, 1 tenancy proof, 1 review.`);
 }
 
 if (require.main === module) {
-  seed();
+  (async () => {
+    try {
+      await connectAndInit();
+      await seed();
+    } catch (err) {
+      console.error('Seed failed:', err.message);
+      process.exitCode = 1;
+    } finally {
+      await closeDb();
+    }
+  })();
 }
 
 module.exports = { seed };
