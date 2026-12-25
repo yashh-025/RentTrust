@@ -8,6 +8,7 @@ const {
   verifyToken,
 } = require('./auth');
 const contactVerification = require('./contact-verification');
+const { passwordResetRequestLimiter, passwordResetConfirmLimiter } = require('./rate-limit');
 
 const router = express.Router();
 const GENERIC_SEND_MESSAGE = 'If an account matches those details, a 6-digit reset code has been sent.';
@@ -34,7 +35,7 @@ async function findUserByIdentifier(rawIdentifier) {
 }
 
 // Step 1: Send 6-digit OTP to registered email or mobile/WhatsApp (supports Tenant, Owner, AND Admin)
-router.post('/send', asyncRoute(async (req, res) => {
+router.post('/send', passwordResetRequestLimiter, asyncRoute(async (req, res) => {
   const rawIdentifier = String(req.body?.identifier || req.body?.email || '').trim();
   const channel = String(req.body?.channel || '').trim().toLowerCase();
   const expectedRole = String(req.body?.role || '').trim().toLowerCase();
@@ -84,7 +85,7 @@ router.post('/send', asyncRoute(async (req, res) => {
 }));
 
 // Step 2a: Verify OTP and exchange for a short-lived 10-min single-use reset_token
-router.post('/verify', asyncRoute(async (req, res) => {
+router.post('/verify', passwordResetConfirmLimiter, asyncRoute(async (req, res) => {
   const rawIdentifier = String(req.body?.identifier || req.body?.email || '').trim();
   const channel = String(req.body?.channel || '').trim().toLowerCase();
   const code = String(req.body?.code || '').trim();
@@ -111,7 +112,7 @@ router.post('/verify', asyncRoute(async (req, res) => {
 }));
 
 // Step 2/3: Confirm OTP (or short-lived reset_token) and set strong new password
-router.post('/confirm', asyncRoute(async (req, res) => {
+router.post('/confirm', passwordResetConfirmLimiter, asyncRoute(async (req, res) => {
   const {
     identifier,
     email,

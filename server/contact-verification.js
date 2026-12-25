@@ -7,6 +7,7 @@ const {
   signToken,
   verifyToken,
 } = require('./auth');
+const { otpSendLimiter, otpVerifyLimiter } = require('./rate-limit');
 
 const router = express.Router();
 const CODE_TTL_MS = 10 * 60 * 1000;
@@ -275,7 +276,7 @@ async function getVerificationUser(req, res) {
   return user;
 }
 
-router.post('/send', asyncRoute(async (req, res) => {
+router.post('/send', otpSendLimiter, asyncRoute(async (req, res) => {
   const user = await getVerificationUser(req, res);
   if (!user) return;
 
@@ -310,7 +311,7 @@ router.post('/send', asyncRoute(async (req, res) => {
   }
 }));
 
-router.post('/confirm', asyncRoute(async (req, res) => {
+router.post('/confirm', otpVerifyLimiter, asyncRoute(async (req, res) => {
   const user = await getVerificationUser(req, res);
   if (!user) return;
 

@@ -22,6 +22,13 @@ const { seed } = require('./seed');
 const contactVerificationRoutes = require('./contact-verification');
 const passwordResetRoutes = require('./password-reset');
 const {
+  loginLimiter,
+  adminLoginLimiter,
+  registerLimiter,
+  otpSendLimiter,
+  otpVerifyLimiter,
+} = require('./rate-limit');
+const {
   hashPassword,
   verifyPassword,
   needsPasswordRehash,
@@ -463,7 +470,7 @@ app.get('/api/plans', (req, res) => {
 // =======================
 // Auth Routes (Strict Role Separation + Email/Mobile Login)
 // =======================
-app.post('/api/auth/register', asyncRoute(async (req, res) => {
+app.post('/api/auth/register', registerLimiter, asyncRoute(async (req, res) => {
   const { name, email, phone, password, confirm_password, role, occupation } = req.body || {};
 
   if (!name || String(name).trim().length < 2) {
@@ -540,7 +547,7 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
 app.use('/api/auth/verify', contactVerificationRoutes);
 app.use('/api/auth/forgot-password', passwordResetRoutes);
 
-app.post('/api/auth/login', asyncRoute(async (req, res) => {
+app.post('/api/auth/login', loginLimiter, asyncRoute(async (req, res) => {
   const { identifier, email, phone, password, expected_role } = req.body || {};
   const loginId = String(identifier || email || phone || '').trim();
   if (!loginId || !password) {
@@ -594,7 +601,7 @@ app.post('/api/auth/login', asyncRoute(async (req, res) => {
   res.json({ user: sanitizeUser(user), token });
 }));
 
-app.post('/api/auth/admin-login', asyncRoute(async (req, res) => {
+app.post('/api/auth/admin-login', adminLoginLimiter, asyncRoute(async (req, res) => {
   const { identifier, email, phone, password } = req.body || {};
   const loginId = String(identifier || email || phone || '').trim();
   if (!loginId || !password) {
@@ -676,7 +683,7 @@ app.post('/api/auth/profile/photo', requireAuth, (req, res, next) => {
 }));
 
 // Email / Mobile change with mandatory OTP re-verification
-app.post('/api/auth/contact-change/send', requireAuth, asyncRoute(async (req, res) => {
+app.post('/api/auth/contact-change/send', requireAuth, otpSendLimiter, asyncRoute(async (req, res) => {
   const { channel, value } = req.body || {};
   if (!['email', 'phone'].includes(channel)) {
     return res.status(400).json({ error: 'Choose email or phone to update.' });
@@ -726,7 +733,7 @@ app.post('/api/auth/contact-change/send', requireAuth, asyncRoute(async (req, re
   }
 }));
 
-app.post('/api/auth/contact-change/confirm', requireAuth, asyncRoute(async (req, res) => {
+app.post('/api/auth/contact-change/confirm', requireAuth, otpVerifyLimiter, asyncRoute(async (req, res) => {
   const { channel, code } = req.body || {};
   if (!['email', 'phone'].includes(channel) || !/^\d{6}$/.test(String(code || ''))) {
     return res.status(400).json({ error: 'Enter the 6-digit verification code.' });
