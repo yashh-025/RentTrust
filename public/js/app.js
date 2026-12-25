@@ -2,12 +2,18 @@
 const App = {
   user: null,
   adminTab: 'docs',
+  adminDocFilter: 'all',
+  adminPropFilter: 'all',
+  ownerProperties: [],
   mobileOpen: false,
   demoMode: window.RENTTRUST_DEMO_MODE !== false,
   verificationToken: '',
 
   async init() {
-    window.addEventListener('hashchange', () => this.render());
+    window.addEventListener('hashchange', () => {
+      if (this.mobileOpen) this.toggleMobileMenu(false);
+      this.render();
+    });
     document.addEventListener('click', (e) => {
       const saveBtn = e.target.closest('[data-save-id]');
       if (saveBtn) {
@@ -220,6 +226,7 @@ const App = {
           sort: fd.get('sort') || 'newest',
           tier: current.tier || 'all',
           category: current.category || 'All',
+          availability: current.availability || 'All',
           ...extra,
         };
         const sp = new URLSearchParams();
@@ -244,6 +251,9 @@ const App = {
       });
       filterForm.querySelectorAll('[data-filter-cat]').forEach((btn) => {
         btn.addEventListener('click', () => applyFilters({ category: btn.dataset.filterCat }));
+      });
+      filterForm.querySelectorAll('[data-filter-avail]').forEach((btn) => {
+        btn.addEventListener('click', () => applyFilters({ availability: btn.dataset.filterAvail }));
       });
     }
 
@@ -323,6 +333,102 @@ const App = {
         } catch (err) {
           toast(err.message, 'error');
           btn.disabled = false;
+        }
+      });
+    }
+
+    // Profile update
+    const profileForm = document.getElementById('profile-update-form');
+    if (profileForm) {
+      profileForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(profileForm);
+        try {
+          const res = await API.patch('/api/auth/profile', {
+            name: fd.get('name'),
+            occupation: fd.get('occupation'),
+          });
+          this.user = res.user;
+          toast('Profile updated.', 'success');
+          this.renderHeader();
+          await this.render();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    }
+
+    // Change password with live confirmation check
+    const cpForm = document.getElementById('change-password-form');
+    if (cpForm) {
+      const newEl = document.getElementById('cp-new');
+      const confirmEl = document.getElementById('cp-confirm');
+      const statusEl = document.getElementById('cp-match-status');
+      const checkMatch = () => {
+        if (!confirmEl.value) {
+          statusEl.textContent = '';
+          statusEl.className = 'pw-match-status';
+          return;
+        }
+        if (newEl.value === confirmEl.value) {
+          statusEl.textContent = 'Passwords match.';
+          statusEl.className = 'pw-match-status ok';
+        } else {
+          statusEl.textContent = 'Passwords do not match.';
+          statusEl.className = 'pw-match-status mismatch';
+        }
+      };
+      newEl.addEventListener('input', checkMatch);
+      confirmEl.addEventListener('input', checkMatch);
+
+      cpForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(cpForm);
+        if (fd.get('new_password') !== fd.get('confirm_password')) {
+          toast('New password and confirmation do not match.', 'error');
+          return;
+        }
+        try {
+          await API.post('/api/auth/change-password', {
+            current_password: fd.get('current_password'),
+            new_password: fd.get('new_password'),
+            confirm_password: fd.get('confirm_password'),
+          });
+          toast('Password updated successfully!', 'success');
+          cpForm.reset();
+          statusEl.textContent = '';
+          statusEl.className = 'pw-match-status';
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    }
+
+    // Self-service account deletion
+    const deleteAccountForm = document.getElementById('delete-account-form');
+    if (deleteAccountForm) {
+      deleteAccountForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const formData = new FormData(deleteAccountForm);
+        const button = deleteAccountForm.querySelector('button[type="submit"]');
+        if (!confirm('This permanently deletes your account and cannot be undone. Continue?')) return;
+        button.disabled = true;
+        try {
+          await API.request('/api/auth/account', {
+            method: 'DELETE',
+            body: {
+              confirmation: formData.get('confirmation'),
+              password: formData.get('password'),
+            },
+          });
+          API.setToken('');
+          this.user = null;
+          toast('Your account has been permanently deleted.', 'success');
+          await this.refreshSession();
+          location.hash = '#/';
+        } catch (err) {
+          toast(err.message, 'error');
+          button.disabled = false;
         }
       });
     }
@@ -434,6 +540,21 @@ const App = {
     this.render();
   },
 
+  setAdminFilter(tab, status) {
+    if (tab === 'docs') this.adminDocFilter = status;
+    if (tab === 'props') this.adminPropFilter = status;
+    this.render();
+  },
+
+  togglePasswordVisibility(inputId, btn) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    const isHidden = input.type === 'password';
+    input.type = isHidden ? 'text' : 'password';
+    btn.innerHTML = isHidden ? Icons.eyeOff(15) : Icons.eye(15);
+    btn.setAttribute('aria-label', isHidden ? 'Hide password' : 'Show password');
+  },
+
   async reviewDoc(docId, status) {
     const admin_note = prompt(
       status === 'verified' ? 'Approval note:' : 'Reason for rejection:',
@@ -490,12 +611,12 @@ const App = {
     const renderModal = () => {
       const isLogin = mode === 'login';
       openModal(`
-        <div style="margin-bottom:18px;">
-          <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">
-            <span class="brand-mark" style="width:28px;height:28px;">${Icons.shieldCheck(15)}</span>
+        <div style="margin-bottom:12px;">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+            <span class="brand-mark" style="width:26px;height:26px;">${Icons.shieldCheck(14)}</span>
             <strong>RentTrust</strong>
           </div>
-          <h2 style="margin:0 0 4px;font-family:var(--font-display);font-size:1.45rem;">
+          <h2 style="margin:0 0 2px;font-family:var(--font-display);font-size:1.35rem;">
             ${isLogin ? 'Welcome back' : 'Create your account'}
           </h2>
           <p class="form-hint" style="margin:0;">
@@ -503,41 +624,56 @@ const App = {
           </p>
         </div>
 
-        <form id="auth-modal-form" style="display:flex;flex-direction:column;gap:12px;">
+        <form id="auth-modal-form" style="display:flex;flex-direction:column;gap:9px;">
           <div id="auth-error" class="form-error hidden"></div>
           ${!isLogin ? `
             <div class="role-toggle" id="role-toggle">
               <button type="button" class="${role === 'tenant' ? 'active' : ''}" data-role="tenant">I'm a Tenant</button>
               <button type="button" class="${role === 'owner' ? 'active' : ''}" data-role="owner">Property Owner</button>
             </div>
-            <div class="field">
-              <label for="auth-name">Full Name</label>
-              <input id="auth-name" name="name" class="input" placeholder="e.g., Siddharth Kulkarni" required />
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="auth-name">Full Name</label>
+                <input id="auth-name" name="name" class="input" placeholder="Siddharth Kulkarni" autocomplete="name" required />
+              </div>
+              <div class="field">
+                <label for="auth-phone">Phone Number</label>
+                <input id="auth-phone" name="phone" type="tel" class="input" placeholder="+919876543210" pattern="\\+[1-9][0-9]{7,14}" autocomplete="tel" required />
+              </div>
             </div>
-            <div class="field">
-              <label for="auth-phone">Phone Number</label>
-              <input id="auth-phone" name="phone" type="tel" class="input" placeholder="+919876543210" pattern="\\+[1-9][0-9]{7,14}" autocomplete="tel" required />
-              <small class="form-hint">Include your country code, e.g. +91 for India.</small>
-            </div>
+            <small class="form-hint" style="margin-top:-4px;">Include country code with no spaces, e.g. <strong>+919876543210</strong>.</small>
           ` : ''}
           <div class="field">
             <label for="auth-email">Email Address</label>
-            <input id="auth-email" name="email" type="email" class="input" placeholder="you@example.com" required />
+            <input id="auth-email" name="email" type="email" class="input" placeholder="you@example.com" autocomplete="email" required />
           </div>
           <div class="field">
             <label for="auth-password">Password</label>
-            <input id="auth-password" name="password" type="password" class="input" placeholder="••••••••" minlength="6" required />
+            <div class="password-wrap">
+              <input id="auth-password" name="password" type="password" class="input" placeholder="At least 6 characters" minlength="6" autocomplete="${isLogin ? 'current-password' : 'new-password'}" required />
+              <button type="button" class="password-toggle" aria-label="Show password" onclick="App.togglePasswordVisibility('auth-password', this)">${Icons.eye(15)}</button>
+            </div>
           </div>
-          <button type="submit" class="btn btn-primary btn-full">${isLogin ? 'Log in' : 'Create account'}</button>
+          ${!isLogin ? `
+            <div class="field">
+              <label for="auth-confirm-password">Confirm Password</label>
+              <div class="password-wrap">
+                <input id="auth-confirm-password" name="confirm_password" type="password" class="input" placeholder="Re-enter your password" minlength="6" autocomplete="new-password" required />
+                <button type="button" class="password-toggle" aria-label="Show password" onclick="App.togglePasswordVisibility('auth-confirm-password', this)">${Icons.eye(15)}</button>
+              </div>
+              <div id="auth-pw-match" class="pw-match-status" aria-live="polite"></div>
+            </div>
+          ` : ''}
+          <button type="submit" class="btn btn-primary btn-full" style="margin-top:4px;">${isLogin ? 'Log in' : 'Create account'}</button>
         </form>
 
-        <div style="margin-top:16px;text-align:center;font-size:0.86rem;color:var(--ink-600);">
+        <div style="margin-top:12px;text-align:center;font-size:0.85rem;color:var(--ink-600);">
           ${isLogin
             ? `New to RentTrust? <button type="button" style="border:none;background:none;color:var(--crimson-600);font-weight:700;padding:0;" onclick="App.openAuthModal('register')">Create account</button>`
             : `Already have an account? <button type="button" style="border:none;background:none;color:var(--crimson-600);font-weight:700;padding:0;" onclick="App.openAuthModal('login')">Log in</button>`}
         </div>
         ${this.demoMode ? `
-          <div style="margin-top:10px;text-align:center;font-size:0.8rem;">
+          <div style="margin-top:6px;text-align:center;font-size:0.78rem;">
             <button type="button" style="border:none;background:none;color:var(--ink-500);padding:0;" onclick="App.openPrototypeDrawer()">Need demo credentials? View prototype →</button>
           </div>
         ` : ''}
@@ -553,11 +689,39 @@ const App = {
         });
       }
 
+      if (!isLogin) {
+        const pwInput = document.getElementById('auth-password');
+        const cpwInput = document.getElementById('auth-confirm-password');
+        const matchEl = document.getElementById('auth-pw-match');
+        const updateMatch = () => {
+          if (!cpwInput.value) {
+            matchEl.textContent = '';
+            matchEl.className = 'pw-match-status';
+            return;
+          }
+          if (pwInput.value === cpwInput.value) {
+            matchEl.textContent = '✓ Passwords match';
+            matchEl.className = 'pw-match-status ok';
+          } else {
+            matchEl.textContent = 'Passwords do not match';
+            matchEl.className = 'pw-match-status mismatch';
+          }
+        };
+        pwInput.addEventListener('input', updateMatch);
+        cpwInput.addEventListener('input', updateMatch);
+      }
+
       document.getElementById('auth-modal-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
         const errBox = document.getElementById('auth-error');
         errBox.classList.add('hidden');
+
+        if (!isLogin && fd.get('password') !== fd.get('confirm_password')) {
+          errBox.textContent = 'Passwords do not match. Please re-enter carefully.';
+          errBox.classList.remove('hidden');
+          return;
+        }
 
         try {
           const payload = isLogin
@@ -567,6 +731,7 @@ const App = {
                 phone: fd.get('phone'),
                 email: fd.get('email'),
                 password: fd.get('password'),
+                confirm_password: fd.get('confirm_password'),
                 role,
               };
           const res = await API.post(isLogin ? '/api/auth/login' : '/api/auth/register', payload);
@@ -690,6 +855,10 @@ const App = {
   },
 
   openAdminLoginModal() {
+    if (this.user && this.user.role === 'admin') {
+      location.hash = '#/admin';
+      return;
+    }
     openModal(`
       <div style="margin-bottom:18px;">
         <div class="badge badge-crimson" style="margin-bottom:10px;">${Icons.lock(12)} Restricted Admin Portal</div>
@@ -836,6 +1005,121 @@ const App = {
         await API.post('/api/owner/properties', fd);
         closeModal();
         toast('New property listing published!', 'success');
+        await this.render();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      }
+    });
+  },
+
+  openEditPropertyModal(propId) {
+    const p = (this.ownerProperties || []).find((item) => item.id === propId);
+    if (!p) {
+      toast('Property details not found. Please refresh the page.', 'error');
+      return;
+    }
+    openModal(`
+      <h2 style="margin:0 0 6px;font-family:var(--font-display);font-size:1.35rem;">Edit Property</h2>
+      <p class="form-hint" style="margin:0 0 14px;">Update details for <strong>${esc(p.title)}</strong>.</p>
+      <form id="edit-prop-form" style="display:flex;flex-direction:column;gap:11px;">
+        <div id="edit-prop-error" class="form-error hidden"></div>
+        <div class="field">
+          <label for="ep-title">Property Title</label>
+          <input id="ep-title" name="title" class="input" value="${esc(p.title)}" minlength="3" required />
+        </div>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="ep-loc">Locality</label>
+            <select id="ep-loc" name="locality" class="select">
+              ${['Kothrud', 'Karve Nagar', 'Warje'].map((l) => `<option value="${l}" ${p.locality === l ? 'selected' : ''}>${l}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="ep-cat">Category</label>
+            <select id="ep-cat" name="category" class="select">
+              ${['Homes', 'Rentals', 'Rooms'].map((c) => `<option value="${c}" ${p.category === c ? 'selected' : ''}>${c}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="ep-type">Type</label>
+            <select id="ep-type" name="property_type" class="select">
+              ${['1RK', 'Room', 'Shared Room', 'PG', 'Studio', '1BHK', '2BHK', '3BHK'].map((t) => `<option value="${t}" ${p.property_type === t ? 'selected' : ''}>${t}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="ep-addr">Street / Landmark Address</label>
+          <input id="ep-addr" name="address" class="input" value="${esc(p.address)}" required />
+        </div>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="ep-rent">Monthly Rent (₹)</label>
+            <input id="ep-rent" name="rent_monthly" type="number" min="1000" class="input" value="${esc(p.rent_monthly)}" required />
+          </div>
+          <div class="field">
+            <label for="ep-dep">Deposit (₹)</label>
+            <input id="ep-dep" name="deposit" type="number" min="0" class="input" value="${esc(p.deposit)}" />
+          </div>
+          <div class="field">
+            <label for="ep-furn">Furnishing</label>
+            <select id="ep-furn" name="furnishing" class="select">
+              ${['Unfurnished', 'Semi-furnished', 'Furnished'].map((f) => `<option value="${f}" ${p.furnishing === f ? 'selected' : ''}>${f}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="ep-area">Carpet Area (sq.ft)</label>
+            <input id="ep-area" name="area_sqft" type="number" min="80" class="input" value="${esc(p.area_sqft || 450)}" />
+          </div>
+          <div class="field">
+            <label for="ep-pref">Preferred Tenant</label>
+            <input id="ep-pref" name="preferred_tenant" class="input" value="${esc(p.preferred_tenant || 'Any')}" />
+          </div>
+          <div class="field">
+            <label for="ep-avail">Availability</label>
+            <select id="ep-avail" name="availability" class="select">
+              <option value="Available" ${p.availability === 'Available' ? 'selected' : ''}>Available</option>
+              <option value="Unavailable" ${p.availability === 'Unavailable' ? 'selected' : ''}>Unavailable</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="ep-amen">Amenities (comma separated)</label>
+          <input id="ep-amen" name="amenities" class="input" value="${esc((p.amenities || []).join(', '))}" />
+        </div>
+        <div class="field">
+          <label for="ep-desc">Description</label>
+          <textarea id="ep-desc" name="description" class="textarea" required>${esc(p.description)}</textarea>
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">Save Changes</button>
+      </form>
+    `, { wide: true });
+
+    document.getElementById('edit-prop-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const errBox = document.getElementById('edit-prop-error');
+      errBox.classList.add('hidden');
+      try {
+        await API.patch(`/api/owner/properties/${propId}`, {
+          title: fd.get('title'),
+          locality: fd.get('locality'),
+          category: fd.get('category'),
+          property_type: fd.get('property_type'),
+          address: fd.get('address'),
+          rent_monthly: Number(fd.get('rent_monthly')),
+          deposit: Number(fd.get('deposit')),
+          furnishing: fd.get('furnishing'),
+          area_sqft: Number(fd.get('area_sqft')),
+          preferred_tenant: fd.get('preferred_tenant'),
+          availability: fd.get('availability'),
+          amenities: fd.get('amenities'),
+          description: fd.get('description'),
+        });
+        closeModal();
+        toast('Property updated successfully!', 'success');
         await this.render();
       } catch (err) {
         errBox.textContent = err.message;

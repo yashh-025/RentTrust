@@ -1,4 +1,75 @@
 /* RentTrust Page Views */
+function renderProfileSecurityPanel(user) {
+  return `
+    <div class="detail-layout" style="grid-template-columns:1fr 1fr;gap:24px;">
+      <div class="panel-card">
+        <h2 style="margin:0 0 6px;font-size:1.12rem;">Profile Details</h2>
+        <p class="form-hint" style="margin:0 0 14px;">Update your display name or occupation/institute.</p>
+        <form id="profile-update-form" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="field">
+            <label for="prof-name">Full Name</label>
+            <input id="prof-name" name="name" class="input" value="${esc(user.name)}" minlength="2" required />
+          </div>
+          <div class="field">
+            <label for="prof-occ">Occupation / Institute</label>
+            <input id="prof-occ" name="occupation" class="input" value="${esc(user.occupation || '')}" placeholder="e.g., Software Engineer / Student" />
+          </div>
+          <div class="field">
+            <label>Verified Contact</label>
+            <div class="form-hint">${esc(user.email)} · ${esc(user.phone || 'No phone')}</div>
+          </div>
+          <button type="submit" class="btn btn-outline btn-sm" style="align-self:flex-start;">Save profile</button>
+        </form>
+      </div>
+
+      <div class="panel-card">
+        <h2 style="margin:0 0 6px;font-size:1.12rem;">Change Password</h2>
+        <p class="form-hint" style="margin:0 0 14px;">Choose a strong password of at least 6 characters.</p>
+        <form id="change-password-form" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="field">
+            <label for="cp-current">Current Password</label>
+            <input id="cp-current" name="current_password" type="password" class="input" autocomplete="current-password" required />
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="cp-new">New Password</label>
+              <input id="cp-new" name="new_password" type="password" class="input" minlength="6" autocomplete="new-password" required />
+            </div>
+            <div class="field">
+              <label for="cp-confirm">Confirm New Password</label>
+              <input id="cp-confirm" name="confirm_password" type="password" class="input" minlength="6" autocomplete="new-password" required />
+            </div>
+          </div>
+          <div id="cp-match-status" class="pw-match-status"></div>
+          <button type="submit" class="btn btn-outline btn-sm" style="align-self:flex-start;">Update password</button>
+        </form>
+      </div>
+    </div>`;
+}
+
+function renderAccountDeletionPanel(user) {
+  const consequences = user.role === 'owner'
+    ? 'Your account, all property listings, rental requests, reviews, and saved-property records will be permanently deleted.'
+    : 'Your account, verification documents, rental requests, reviews, and saved properties will be permanently deleted.';
+
+  return `
+    <div class="panel-card" style="border:1px solid var(--red-200);">
+      <h2 style="margin:0 0 8px;font-size:1.12rem;color:var(--red-700);">Delete account permanently</h2>
+      <p class="form-hint" style="margin:0 0 14px;">${consequences} This cannot be undone.</p>
+      <form id="delete-account-form" style="display:flex;flex-direction:column;gap:12px;max-width:520px;">
+        <div class="field">
+          <label for="delete-account-email">Type your account email to confirm: ${esc(user.email)}</label>
+          <input id="delete-account-email" name="confirmation" type="email" class="input" autocomplete="email" required />
+        </div>
+        <div class="field">
+          <label for="delete-account-password">Current password</label>
+          <input id="delete-account-password" name="password" type="password" class="input" autocomplete="current-password" required />
+        </div>
+        <button type="submit" class="btn btn-danger btn-sm" style="align-self:flex-start;">${Icons.trash(14)} Permanently delete my account</button>
+      </form>
+    </div>`;
+}
+
 const Pages = {
   // =======================
   // 1. HOME (Matches Figma Make Design)
@@ -222,6 +293,10 @@ const Pages = {
                 <button type="button" class="filter-pill ${state.category === c ? 'active' : ''}" data-filter-cat="${c}">${c}</button>
               `).join('')}
 
+              <button type="button" class="filter-pill ${state.availability === 'Available' ? 'active' : ''}" data-filter-avail="${state.availability === 'Available' ? 'All' : 'Available'}" style="margin-left:8px;">
+                Available only
+              </button>
+
               <div style="margin-left:auto;display:flex;align-items:center;gap:8px;">
                 <label for="f-sort" style="font-size:0.78rem;font-weight:600;color:var(--ink-500);">Sort:</label>
                 <select id="f-sort" name="sort" class="select" style="width:auto;padding:6px 10px;font-size:0.82rem;">
@@ -323,7 +398,7 @@ const Pages = {
             </div>
             <div class="field">
               <label for="req-date">Preferred Move-in</label>
-              <input id="req-date" name="move_in_date" type="date" class="input" required />
+              <input id="req-date" name="move_in_date" type="date" min="${new Date().toISOString().slice(0, 10)}" class="input" required />
             </div>
           </div>
           <div class="field">
@@ -453,7 +528,12 @@ const Pages = {
                           <strong>${esc(r.tenant_name)}</strong>
                           <span class="badge badge-verified">Verified Stay</span>
                         </div>
-                        <span style="font-size:0.78rem;color:var(--ink-500);">${formatDate(r.created_at)}</span>
+                        <div style="display:flex;align-items:center;gap:8px;">
+                          <span style="font-size:0.78rem;color:var(--ink-500);">${formatDate(r.created_at)}</span>
+                          ${App.user && (App.user.role === 'admin' || App.user.id === r.tenant_id)
+                            ? `<button type="button" class="btn btn-ghost btn-sm" style="padding:3px 7px;color:var(--red-700);" title="Delete review" onclick="App.deleteReview(${r.id})">${Icons.trash(13)}</button>`
+                            : ''}
+                        </div>
                       </div>
                       <div style="margin-bottom:4px;color:#eab308;font-size:0.95rem;">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</div>
                       <div style="font-weight:700;margin-bottom:3px;color:var(--ink-950);">${esc(r.title)}</div>
@@ -787,6 +867,29 @@ const Pages = {
               ? `<div class="listings-grid">${saved.map(renderPropertyCard).join('')}</div>`
               : `<div class="empty-state">Click the heart icon on any listing to save it here.</div>`}
           </div>
+
+          <div class="panel-card">
+            <h2 style="margin:0 0 14px;font-size:1.15rem;">My Verified Reviews (${reviews.length})</h2>
+            ${reviews.length > 0 ? `
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Property</th><th>Rating</th><th>Review</th><th>Date</th><th>Action</th></tr></thead>
+                  <tbody>
+                    ${reviews.map((rv) => `
+                      <tr>
+                        <td><a href="#/property/${rv.property_id}" style="font-weight:700;">${esc(rv.property_title)}</a><div class="form-hint">${esc(rv.locality)}</div></td>
+                        <td style="color:#eab308;white-space:nowrap;">${'★'.repeat(rv.rating)}${'☆'.repeat(5 - rv.rating)}</td>
+                        <td><strong>${esc(rv.title)}</strong><div class="form-hint">${esc(rv.comment)}</div></td>
+                        <td class="form-hint" style="white-space:nowrap;">${formatDate(rv.created_at)}</td>
+                        <td><button type="button" class="btn btn-danger btn-sm" onclick="App.deleteReview(${rv.id})">${Icons.trash(13)} Delete</button></td>
+                      </tr>`).join('')}
+                  </tbody>
+                </table>
+              </div>` : `<p class="section-sub">You haven't published any verified stay reviews yet. Reviews unlock once an owner approves your request.</p>`}
+          </div>
+
+          ${renderProfileSecurityPanel(u)}
+          ${u.role === 'tenant' ? renderAccountDeletionPanel(u) : ''}
         </div>
       </section>
     `;
@@ -811,6 +914,7 @@ const Pages = {
 
     const data = await API.get('/api/owner/dashboard');
     const { stats, properties, incoming_requests: reqs } = data;
+    App.ownerProperties = properties;
 
     return `
       <section class="page-header">
@@ -895,8 +999,9 @@ const Pages = {
                           ${p.verification_tier === 'sample' ? `<div style="margin-top:4px;"><button type="button" class="btn btn-ghost btn-sm" style="padding:3px 6px;font-size:0.74rem;color:var(--crimson-600);" onclick="App.requestPropVerify(${p.id})">Request verify</button></div>` : ''}
                         </td>
                         <td>
-                          <div style="display:flex;gap:6px;">
+                          <div style="display:flex;gap:6px;flex-wrap:wrap;">
                             <a href="#/property/${p.id}" class="btn btn-outline btn-sm">View</a>
+                            <button type="button" class="btn btn-outline btn-sm" onclick="App.openEditPropertyModal(${p.id})">${Icons.edit(13)} Edit</button>
                             <button type="button" class="btn btn-danger btn-sm" onclick="App.deleteProperty(${p.id})">Delete</button>
                           </div>
                         </td>
@@ -905,6 +1010,9 @@ const Pages = {
                 </table>
               </div>` : `<div class="empty-state">You haven't listed any properties yet. Click "+ List New Property" above.</div>`}
           </div>
+
+          ${renderProfileSecurityPanel(App.user)}
+          ${App.user.role === 'owner' ? renderAccountDeletionPanel(App.user) : ''}
         </div>
       </section>
     `;
@@ -931,6 +1039,10 @@ const Pages = {
     const data = await API.get('/api/admin/overview');
     const { stats, documents, properties, users, reviews, audit_logs: logs } = data;
     const activeTab = App.adminTab || 'docs';
+    const docFilter = App.adminDocFilter || 'all';
+    const propFilter = App.adminPropFilter || 'all';
+    const filteredDocs = docFilter === 'all' ? documents : documents.filter((d) => d.status === docFilter);
+    const filteredProps = propFilter === 'all' ? properties : properties.filter((p) => p.verification_tier === propFilter);
 
     return `
       <section class="page-header">
@@ -962,11 +1074,16 @@ const Pages = {
           </div>
 
           ${activeTab === 'docs' ? `
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+              ${['all', 'pending', 'verified', 'rejected'].map((s) => `
+                <button type="button" class="filter-pill ${docFilter === s ? 'active' : ''}" onclick="App.setAdminFilter('docs', '${s}')">${capFirst(s)}</button>
+              `).join('')}
+            </div>
             <div class="table-wrap">
               <table>
                 <thead><tr><th>Applicant</th><th>Document</th><th>Status</th><th>Inspect</th><th>Review Decision</th></tr></thead>
                 <tbody>
-                  ${documents.map((d) => `
+                  ${filteredDocs.length > 0 ? filteredDocs.map((d) => `
                     <tr>
                       <td><strong>${esc(d.user_name)}</strong><div class="form-hint">${esc(d.user_email)} · ${esc(d.user_occupation || '')}</div></td>
                       <td><strong>${esc(d.doc_type.replace('_', ' ').toUpperCase())}</strong><div class="form-hint">${esc(d.original_filename)} · ${esc(d.doc_number_masked || '')}</div></td>
@@ -978,17 +1095,22 @@ const Pages = {
                           <button type="button" class="btn btn-danger btn-sm" onclick="App.reviewDoc(${d.id}, 'rejected')">Reject</button>
                         </div>
                       </td>
-                    </tr>`).join('')}
+                    </tr>`).join('') : `<tr><td colspan="5" style="text-align:center;color:var(--ink-500);padding:28px;">No documents match this filter.</td></tr>`}
                 </tbody>
               </table>
             </div>` : ''}
 
           ${activeTab === 'props' ? `
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+              ${['all', 'pending', 'verified', 'sample', 'rejected'].map((s) => `
+                <button type="button" class="filter-pill ${propFilter === s ? 'active' : ''}" onclick="App.setAdminFilter('props', '${s}')">${capFirst(s)}</button>
+              `).join('')}
+            </div>
             <div class="table-wrap">
               <table>
                 <thead><tr><th>Property</th><th>Owner</th><th>Rent</th><th>Current Tier</th><th>Admin Action</th></tr></thead>
                 <tbody>
-                  ${properties.map((p) => `
+                  ${filteredProps.length > 0 ? filteredProps.map((p) => `
                     <tr>
                       <td><a href="#/property/${p.id}" style="font-weight:700;">${esc(p.title)}</a><div class="form-hint">${esc(p.locality)} · ${esc(p.property_type)} · ${esc(p.availability)}</div></td>
                       <td>${esc(p.owner_name)}<div class="form-hint">${esc(p.owner_email)}</div></td>
@@ -1001,7 +1123,7 @@ const Pages = {
                           ${p.verification_tier !== 'rejected' ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.verifyProperty(${p.id}, 'rejected')">Reject</button>` : ''}
                         </div>
                       </td>
-                    </tr>`).join('')}
+                    </tr>`).join('') : `<tr><td colspan="5" style="text-align:center;color:var(--ink-500);padding:28px;">No properties match this filter.</td></tr>`}
                 </tbody>
               </table>
             </div>` : ''}

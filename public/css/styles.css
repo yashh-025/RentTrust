@@ -1221,17 +1221,19 @@ tr:last-child td {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 18px;
+  overflow-y: auto;
 }
 
 .modal-card {
   width: 100%;
   max-width: 460px;
-  max-height: 92vh;
+  max-height: calc(100vh - 36px);
   overflow-y: auto;
+  margin: auto;
   background: var(--surface-0);
   border-radius: var(--radius-xl);
-  padding: 28px;
+  padding: 22px 26px;
   box-shadow: var(--shadow-lg);
   position: relative;
   animation: popIn 0.18s ease;
@@ -1241,10 +1243,55 @@ tr:last-child td {
   max-width: 680px;
 }
 
+.password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-wrap .input {
+  padding-right: 40px;
+}
+
+.password-toggle {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-500);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.password-toggle:hover {
+  background: var(--surface-50);
+  color: var(--ink-900);
+}
+
+.pw-match-status {
+  font-size: 0.77rem;
+  font-weight: 600;
+  min-height: 16px;
+}
+
+.pw-match-status.ok {
+  color: var(--mint-700);
+}
+
+.pw-match-status.mismatch {
+  color: var(--red-700);
+}
+
 .modal-close {
   position: absolute;
-  top: 16px;
-  right: 16px;
+  top: 14px;
+  right: 14px;
   width: 32px;
   height: 32px;
   border-radius: 50%;
@@ -1254,6 +1301,7 @@ tr:last-child td {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  z-index: 2;
 }
 
 .modal-close:hover {

@@ -33,14 +33,15 @@ async function request(pathname, { method = 'GET', body } = {}) {
   return { status: response.status, body: await response.json() };
 }
 
-async function register(email, phone) {
+async function register(email, phone, password = 'a-test-password', confirmPassword = password) {
   return request('/api/auth/register', {
     method: 'POST',
     body: {
       name: 'Verification Test User',
       email,
       phone,
-      password: 'a-test-password',
+      password,
+      confirm_password: confirmPassword,
       role: 'tenant',
     },
   });
@@ -105,10 +106,26 @@ test('requires email and phone verification before account login', async () => {
       email: 'invalid-phone@example.test',
       phone: '9876543210',
       password: 'a-test-password',
+      confirm_password: 'a-test-password',
       role: 'tenant',
     },
   });
   assert.equal(invalidPhone.status, 400);
+
+  const missingConfirm = await request('/api/auth/register', {
+    method: 'POST',
+    body: {
+      name: 'No Confirm User',
+      email: 'no-confirm@example.test',
+      phone: '+919876543299',
+      password: 'a-test-password',
+      role: 'tenant',
+    },
+  });
+  assert.equal(missingConfirm.status, 400);
+
+  const mismatchedConfirm = await register('mismatch@example.test', '+919876543298', 'a-test-password', 'different-password');
+  assert.equal(mismatchedConfirm.status, 400);
 
   const limitedUser = await register('limited@example.test', '+919876543210');
   assert.equal(limitedUser.status, 201);

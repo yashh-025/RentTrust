@@ -264,7 +264,7 @@ app.get('/api/stats', (_, res) => {
 // Auth Routes
 // =======================
 app.post('/api/auth/register', (req, res) => {
-  const { name, email, phone, password, role, occupation } = req.body || {};
+  const { name, email, phone, password, confirm_password, role, occupation } = req.body || {};
 
   if (!name || !String(name).trim()) {
     return res.status(400).json({ error: 'Full name is required.' });
@@ -277,6 +277,12 @@ app.post('/api/auth/register', (req, res) => {
   }
   if (!password || String(password).length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+  }
+  if (typeof confirm_password !== 'string' || !confirm_password) {
+    return res.status(400).json({ error: 'Please confirm your password.' });
+  }
+  if (String(password) !== String(confirm_password)) {
+    return res.status(400).json({ error: 'Passwords do not match.' });
   }
 
   // Strictly block public admin sign-up
@@ -395,6 +401,96 @@ app.post('/api/auth/admin-login', (req, res) => {
 });
 
 app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+app.patch('/api/auth/profile', requireAuth, (req, res) => {
+  const { name, occupation } = req.body || {};
+  const trimmedName = String(name || '').trim();
+  if (!trimmedName || trimmedName.length < 2) {
+    return res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+  }
+  const trimmedOccupation = String(occupation || '').trim().slice(0, 120);
+  db.prepare('UPDATE users SET name = ?, occupation = ? WHERE id = ?').run(
+    trimmedName,
+    trimmedOccupation,
+    req.user.id
+  );
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  logAudit(req.user.id, 'PROFILE_UPDATE', 'user', req.user.id, 'Updated profile details.');
+  res.json({ user: sanitizeUser(updated) });
+});
+
+app.post('/api/auth/change-password', requireAuth, (req, res) => {
+  const { current_password, new_password, confirm_password } = req.body || {};
+  if (typeof current_password !== 'string' || !current_password) {
+    return res.status(400).json({ error: 'Current password is required.' });
+  }
+  if (!verifyPassword(current_password, req.user.password_hash)) {
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  }
+  if (typeof new_password !== 'string' || new_password.length < 6) {
+    return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+  }
+  if (typeof confirm_password !== 'string' || new_password !== confirm_password) {
+    return res.status(400).json({ error: 'New password and confirmation do not match.' });
+  }
+  if (current_password === new_password) {
+    return res.status(400).json({ error: 'New password must be different from your current password.' });
+  }
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(new_password), req.user.id);
+  logAudit(req.user.id, 'PASSWORD_CHANGE', 'user', req.user.id, 'Account password updated.');
+  res.json({ ok: true });
+});
+
+app.delete('/api/auth/account', requireAuth, (req, res) => {
+  if (!['tenant', 'owner'].includes(req.user.role)) {
+    return res.status(403).json({ error: 'Only tenant and owner accounts can be deleted here.' });
+  }
+
+  const { password, confirmation } = req.body || {};
+  if (typeof password !== 'string' || !password) {
+    return res.status(400).json({ error: 'Enter your password to delete your account.' });
+  }
+  if (confirmation !== req.user.email) {
+    return res.status(400).json({ error: 'Type your account email exactly to confirm deletion.' });
+  }
+  if (!verifyPassword(password, req.user.password_hash)) {
+    return res.status(401).json({ error: 'The password you entered is incorrect.' });
+  }
+
+  const documentFiles = db.prepare('SELECT stored_filename FROM tenant_documents WHERE user_id = ?')
+    .all(req.user.id)
+    .map((row) => ({ directory: DOC_UPLOAD_DIR, filename: row.stored_filename }));
+  const propertyFiles = req.user.role === 'owner'
+    ? db.prepare('SELECT image_url FROM properties WHERE owner_id = ?')
+      .all(req.user.id)
+      .map((row) => {
+        const prefix = '/uploads/properties/';
+        return row.image_url.startsWith(prefix)
+          ? { directory: PROP_UPLOAD_DIR, filename: row.image_url.slice(prefix.length) }
+          : null;
+      })
+      .filter(Boolean)
+    : [];
+
+  logAudit(req.user.id, 'ACCOUNT_DELETE', 'user', req.user.id, `${req.user.role} permanently deleted their account.`);
+  const result = db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
+  if (!result.changes) {
+    return res.status(404).json({ error: 'Account not found.' });
+  }
+
+  for (const { directory, filename } of [...documentFiles, ...propertyFiles]) {
+    const safeFilename = path.basename(filename);
+    if (!safeFilename || safeFilename !== filename) continue;
+    try {
+      fs.unlinkSync(path.join(directory, safeFilename));
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error('Account upload cleanup error:', error);
+    }
+  }
+
   clearSessionCookie(res);
   res.json({ ok: true });
 });
@@ -1063,17 +1159,53 @@ app.patch('/api/owner/properties/:id', requireRole('owner', 'admin'), (req, res)
     updates.push('title = ?');
     params.push(String(b.title).trim());
   }
+  if (b.locality !== undefined) {
+    if (!VALID_LOCALITIES.has(b.locality)) return res.status(400).json({ error: 'Locality must be Kothrud, Karve Nagar, or Warje.' });
+    updates.push('locality = ?');
+    params.push(b.locality);
+  }
+  if (b.category !== undefined) {
+    if (!VALID_CATEGORIES.has(b.category)) return res.status(400).json({ error: 'Invalid category.' });
+    updates.push('category = ?');
+    params.push(b.category);
+  }
+  if (b.property_type !== undefined) {
+    if (!VALID_PROPERTY_TYPES.has(b.property_type)) return res.status(400).json({ error: 'Invalid property type.' });
+    updates.push('property_type = ?');
+    params.push(b.property_type);
+  }
+  if (b.address !== undefined && String(b.address).trim()) {
+    updates.push('address = ?');
+    params.push(String(b.address).trim());
+  }
   if (b.availability !== undefined && ['Available', 'Unavailable'].includes(b.availability)) {
     updates.push('availability = ?');
     params.push(b.availability);
   }
-  if (b.rent_monthly !== undefined && !Number.isNaN(Number(b.rent_monthly)) && Number(b.rent_monthly) >= 1000) {
+  if (b.rent_monthly !== undefined) {
+    const r = Number(b.rent_monthly);
+    if (Number.isNaN(r) || r < 1000) return res.status(400).json({ error: 'Monthly rent must be at least ₹1,000.' });
     updates.push('rent_monthly = ?');
-    params.push(Math.round(Number(b.rent_monthly)));
+    params.push(Math.round(r));
   }
   if (b.deposit !== undefined && !Number.isNaN(Number(b.deposit))) {
     updates.push('deposit = ?');
     params.push(Math.max(0, Math.round(Number(b.deposit))));
+  }
+  if (b.area_sqft !== undefined && !Number.isNaN(Number(b.area_sqft))) {
+    updates.push('area_sqft = ?');
+    params.push(Math.max(80, Math.round(Number(b.area_sqft))));
+  }
+  if (b.preferred_tenant !== undefined) {
+    updates.push('preferred_tenant = ?');
+    params.push(String(b.preferred_tenant).trim().slice(0, 120));
+  }
+  if (b.amenities !== undefined) {
+    const list = Array.isArray(b.amenities)
+      ? b.amenities.map((s) => String(s).trim()).filter(Boolean)
+      : String(b.amenities).split(',').map((s) => s.trim()).filter(Boolean);
+    updates.push('amenities_json = ?');
+    params.push(JSON.stringify(list.slice(0, 15)));
   }
   if (b.description !== undefined) {
     updates.push('description = ?');
