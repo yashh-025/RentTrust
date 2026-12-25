@@ -59,6 +59,9 @@ function normalizeError(err) {
   if (code === 'ER_BAD_DB_ERROR') {
     return `MySQL database "${DB_CONFIG.database}" does not exist. Import Backend/database/renttrust.sql first.`;
   }
+  if (err && (err.errno === 3734 || code === 'ER_FK_COLUMN_NOT_NULL' || code === 'ER_FK_INCOMPATIBLE_COLUMNS' || /Missing column .* for constraint/i.test(String(err.message || '')))) {
+    return `${err.message} — This usually means "${DB_CONFIG.database}" still contains an older schema (e.g. users.user_id instead of users.id). Back up the existing database first before running Backend/database/renttrust.sql.`;
+  }
   return err ? err.message : 'Unknown MySQL database error.';
 }
 
@@ -109,6 +112,133 @@ async function withTransaction(fn) {
   }
 }
 
+const EXPECTED_SCHEMA = {
+  users: {
+    pk: ['id'],
+    keyColumns: ['id', 'verified_by', 'name', 'email', 'password_hash', 'role', 'verification_status', 'notification_prefs_json', 'auth_challenges_json', 'created_at', 'updated_at'],
+    intUnsignedCols: ['id', 'verified_by'],
+  },
+  properties: {
+    pk: ['id'],
+    keyColumns: ['id', 'owner_id', 'title', 'slug', 'locality', 'availability', 'verification_tier', 'rent_monthly', 'amenities_json', 'created_at', 'updated_at'],
+    intUnsignedCols: ['id', 'owner_id'],
+  },
+  verifications: {
+    pk: ['id'],
+    keyColumns: ['id', 'user_id', 'role', 'verification_kind', 'property_id', 'doc_type', 'stored_filename', 'status', 'reviewed_by', 'submitted_at'],
+    intUnsignedCols: ['id', 'user_id', 'property_id', 'reviewed_by'],
+  },
+  bookings: {
+    pk: ['id'],
+    keyColumns: ['id', 'property_id', 'tenant_id', 'request_type', 'status', 'created_at'],
+    intUnsignedCols: ['id', 'property_id', 'tenant_id'],
+  },
+  tenancy_proofs: {
+    pk: ['id'],
+    keyColumns: ['id', 'booking_id', 'property_id', 'tenant_id', 'stored_filename', 'status', 'reviewed_by', 'submitted_at'],
+    intUnsignedCols: ['id', 'booking_id', 'property_id', 'tenant_id', 'reviewed_by'],
+  },
+  reviews: {
+    pk: ['id'],
+    keyColumns: ['id', 'property_id', 'owner_id', 'tenant_id', 'booking_id', 'tenancy_proof_id', 'target_type', 'rating', 'owner_rating', 'title', 'comment', 'owner_review', 'moderation_status', 'created_at'],
+    intUnsignedCols: ['id', 'property_id', 'owner_id', 'tenant_id', 'booking_id', 'tenancy_proof_id'],
+  },
+  subscriptions_payments: {
+    pk: ['id'],
+    keyColumns: ['id', 'user_id', 'record_type', 'amount_inr', 'payment_status', 'created_at'],
+    intUnsignedCols: ['id', 'user_id'],
+  },
+  notifications: {
+    pk: ['id'],
+    keyColumns: ['id', 'user_id', 'type', 'title', 'message', 'is_read', 'created_at'],
+    intUnsignedCols: ['id', 'user_id'],
+  },
+  favourites: {
+    pk: ['user_id', 'property_id'],
+    keyColumns: ['user_id', 'property_id', 'created_at'],
+    intUnsignedCols: ['user_id', 'property_id'],
+  },
+};
+
+async function validateExistingSchema(conn) {
+  const [existingTableRows] = await conn.query(
+    `SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'`,
+    [DB_CONFIG.database]
+  );
+  const existingTables = new Set(existingTableRows.map((r) => String(r.TABLE_NAME || r.table_name).toLowerCase()));
+  if (existingTables.size === 0) return;
+
+  const issues = [];
+  for (const [tableName, spec] of Object.entries(EXPECTED_SCHEMA)) {
+    if (!existingTables.has(tableName)) continue;
+
+    const [colRows] = await conn.query(
+      `SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE
+       FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
+      [DB_CONFIG.database, tableName]
+    );
+    const colMap = new Map();
+    for (const r of colRows) {
+      const name = String(r.COLUMN_NAME || r.column_name).toLowerCase();
+      colMap.set(name, {
+        columnType: String(r.COLUMN_TYPE || r.column_type).toLowerCase(),
+        dataType: String(r.DATA_TYPE || r.data_type).toLowerCase(),
+      });
+    }
+
+    const [pkRows] = await conn.query(
+      `SELECT COLUMN_NAME
+       FROM information_schema.KEY_COLUMN_USAGE
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = 'PRIMARY'
+       ORDER BY ORDINAL_POSITION`,
+      [DB_CONFIG.database, tableName]
+    );
+    const actualPk = pkRows.map((r) => String(r.COLUMN_NAME || r.column_name).toLowerCase());
+    if (actualPk.join(',') !== spec.pk.join(',')) {
+      issues.push(
+        `Table "${tableName}" has PRIMARY KEY (${actualPk.join(', ') || 'none'}), expected (${spec.pk.join(', ')}).`
+      );
+    }
+
+    const missingCols = spec.keyColumns.filter((c) => !colMap.has(c));
+    if (missingCols.length > 0) {
+      issues.push(`Table "${tableName}" is missing column(s): ${missingCols.join(', ')}.`);
+    }
+
+    for (const col of spec.intUnsignedCols) {
+      const info = colMap.get(col);
+      if (info && (!info.columnType.includes('int') || !info.columnType.includes('unsigned'))) {
+        issues.push(`Table "${tableName}.${col}" has type "${info.columnType}", expected "int unsigned" for foreign-key compatibility.`);
+      }
+    }
+  }
+
+  if (issues.length > 0) {
+    const legacyExtras = Array.from(existingTables).filter((t) => !EXPECTED_SCHEMA[t]).sort();
+    const lines = [
+      `Incompatible existing schema detected in MySQL database "${DB_CONFIG.database}".`,
+      `No tables were dropped, altered, or deleted.`,
+      '',
+      'Detected mismatches across the 9 RentTrust tables:',
+      ...issues.map((i) => `  - ${i}`),
+    ];
+    if (legacyExtras.length > 0) {
+      lines.push('', `Other non-matching tables currently in "${DB_CONFIG.database}" (${legacyExtras.length}): ${legacyExtras.join(', ')}`);
+    }
+    lines.push(
+      '',
+      'Safe fix (no data lost):',
+      `  1. Back up "${DB_CONFIG.database}" in MySQL Workbench: Server -> Data Export -> Export to Self-Contained File.`,
+      '  2. Do NOT run Backend/database/renttrust.sql on top of an older incompatible schema.',
+      '  3. Either restore/clear the old tables only after confirming your backup is safe, then run Backend/database/renttrust.sql so all 9 tables match (users.id, properties.id, etc.).'
+    );
+    const err = new Error(lines.join('\n'));
+    err.code = 'RENTTRUST_SCHEMA_MISMATCH';
+    throw err;
+  }
+}
+
 async function initSchema() {
   if (!fs.existsSync(SCHEMA_SQL_PATH)) {
     throw new Error(`Missing MySQL schema file: ${SCHEMA_SQL_PATH}`);
@@ -116,6 +246,8 @@ async function initSchema() {
   const statements = parseSqlStatements(fs.readFileSync(SCHEMA_SQL_PATH, 'utf8'));
   const conn = await getPool().getConnection();
   try {
+    // Fail fast & safely before executing any CREATE TABLE if existing tables have an older incompatible schema
+    await validateExistingSchema(conn);
     for (const stmt of statements) {
       if (/^(CREATE\s+DATABASE|USE\s+)/i.test(stmt)) continue;
       await conn.query(stmt);
@@ -264,11 +396,13 @@ async function setAuthChallenges(userId, challenges) {
 module.exports = {
   DB_CONFIG,
   SCHEMA_SQL_PATH,
+  EXPECTED_SCHEMA,
   getPool,
   query,
   queryOne,
   execute,
   withTransaction,
+  validateExistingSchema,
   connectAndInit,
   initSchema,
   closeDb,
