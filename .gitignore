@@ -7,4 +7,11 @@ uploads/properties/*
 uploads/documents/*
 !uploads/documents/sample-*.txt
 .env
+.env.*
+!.env.example
+dist/
+build/
+coverage/
+*.log
 .DS_Store
+.vscode/

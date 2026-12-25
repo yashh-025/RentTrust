@@ -1,0 +1,40 @@
+services:
+  db:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-renttrust-local-root}
+      MYSQL_DATABASE: renttrust
+      MYSQL_USER: renttrust
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-renttrust-local-app}
+    volumes:
+      - renttrust-mysql:/var/lib/mysql
+      - ./Backend/db/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+      - ./Backend/db/002-local-dev-seed.sql:/docker-entrypoint-initdb.d/002-local-dev-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  api:
+    build:
+      context: ./Backend
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      DB_HOST: db
+      DB_USER: renttrust
+      DB_PASSWORD: ${MYSQL_PASSWORD:-renttrust-local-app}
+      DB_NAME: renttrust
+      DB_PORT: 3306
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  renttrust-mysql:
