@@ -351,7 +351,9 @@ Pages.dashboard = async function (section = 'verification') {
   } else if (active === 'tenancy-proof') {
     const proofs = data.tenancy_proofs || [];
     const propChoices = data.bookings.filter((b) => b.status === 'approved');
+    const flaggedProof = proofs.find((tp) => tp.status === 'action_required' || tp.status === 'rejected');
     bodyHtml = `
+      ${flaggedProof ? `<div class="callout ${flaggedProof.status === 'rejected' ? 'callout-crimson' : 'callout-amber'}">${flaggedProof.status === 'rejected' ? Icons.lock(18) : Icons.upload(18)}<div><strong>${flaggedProof.status === 'rejected' ? 'Tenancy Proof Rejected' : 'Action Required on Tenancy Proof'}</strong> (${esc(flaggedProof.property_title)}) — ${esc(flaggedProof.rejection_reason || flaggedProof.admin_remarks || 'Please upload an updated tenancy proof.')} Please resubmit below.</div></div>` : ''}
       <div class="panel-card">
         <h2 style="margin:0 0 6px;font-size:1.15rem;">Submit Tenancy Proof</h2>
         <p class="form-hint" style="margin:0 0 14px;">Upload your rental agreement, rent receipt, or move-in letter. Once verified by Admin, review access is enabled.</p>
@@ -528,7 +530,7 @@ Pages.dashboard = async function (section = 'verification') {
             <div class="field"><label>Profile Photograph</label><input name="profile_photo" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" /></div>
             <div class="field"><label>Selfie / Face Photograph</label><input name="selfie_photo" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" /></div>
           </div>
-          <button type="submit" class="btn btn-primary" style="align-self:flex-start;">${Icons.upload(15)} Submit Verification Request</button>
+          <button type="submit" class="btn btn-primary" style="align-self:flex-start;">${Icons.upload(15)} ${['action_required', 'rejected'].includes(u.verification_status) ? 'Resubmit Verification Request' : 'Submit Verification Request'}</button>
         </form>
       </div>
       <div class="panel-card">
@@ -768,7 +770,7 @@ Pages.owner = async function (section = 'dashboard') {
             <div class="field"><label>Profile Photograph</label><input name="profile_photo" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" /></div>
             <div class="field"><label>Selfie / Face Photograph</label><input name="selfie_photo" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" /></div>
           </div>
-          <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;">Submit Identity Verification</button>
+          <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;">${['action_required', 'rejected'].includes(u.verification_status) ? 'Resubmit Identity Verification' : 'Submit Identity Verification'}</button>
         </form>
       </div>
       <div class="panel-card">

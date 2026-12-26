@@ -100,10 +100,16 @@ function toast(message, type = 'default') {
   }, 3400);
 }
 
+let _modalKeyHandler = null;
+
 function openModal(html, { wide = false } = {}) {
   const root = document.getElementById('modal-root');
+  if (_modalKeyHandler) {
+    document.removeEventListener('keydown', _modalKeyHandler);
+    _modalKeyHandler = null;
+  }
   root.innerHTML = `
-    <div class="modal-card ${wide ? 'wide' : ''}" role="document">
+    <div class="modal-card ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
       <button type="button" class="modal-close" aria-label="Close modal" onclick="closeModal()">${Icons.close(16)}</button>
       ${html}
     </div>
@@ -112,9 +118,17 @@ function openModal(html, { wide = false } = {}) {
   root.onclick = (e) => {
     if (e.target === root) closeModal();
   };
+  _modalKeyHandler = (e) => {
+    if (e.key === 'Escape') closeModal();
+  };
+  document.addEventListener('keydown', _modalKeyHandler);
 }
 
 function closeModal() {
+  if (_modalKeyHandler) {
+    document.removeEventListener('keydown', _modalKeyHandler);
+    _modalKeyHandler = null;
+  }
   const root = document.getElementById('modal-root');
   root.classList.add('hidden');
   root.innerHTML = '';

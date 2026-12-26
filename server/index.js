@@ -1903,6 +1903,9 @@ async function reviewVerificationHandler(req, res) {
   if (status === 'rejected' && !rejectionReason) {
     return res.status(400).json({ error: 'A rejection reason is required when rejecting verification.' });
   }
+  if (status === 'action_required' && !adminRemarks) {
+    return res.status(400).json({ error: 'Please specify which additional documents are required.' });
+  }
 
   const record = await queryOne('SELECT * FROM verifications WHERE id = ?', [verifId]);
   if (!record) return res.status(404).json({ error: 'Verification request not found.' });
@@ -1968,6 +1971,9 @@ app.patch('/api/admin/tenancy-proofs/:id/review', requireRole('admin'), asyncRou
   const rejectionReason = String(req.body?.rejection_reason || (status === 'rejected' ? adminRemarks : '')).trim().slice(0, 500);
   if (status === 'rejected' && !rejectionReason) {
     return res.status(400).json({ error: 'Rejection reason is required.' });
+  }
+  if (status === 'action_required' && !adminRemarks) {
+    return res.status(400).json({ error: 'Please specify what needs to be resubmitted.' });
   }
   const proof = await queryOne('SELECT tp.*, p.title FROM tenancy_proofs tp JOIN properties p ON p.id = tp.property_id WHERE tp.id = ?', [proofId]);
   if (!proof) return res.status(404).json({ error: 'Tenancy proof not found.' });

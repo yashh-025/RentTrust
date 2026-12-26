@@ -683,13 +683,132 @@ const App = {
     try { await API.patch(`/api/requests/${reqId}/cancel`); toast('Booking cancelled.', 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
   },
 
+  openDecisionModal({
+    title,
+    subtitle = '',
+    badgeText = '',
+    badgeClass = 'badge-neutral',
+    label = 'Message / Remarks',
+    placeholder = 'Type your message here...',
+    defaultValue = '',
+    required = false,
+    requiredError = 'Please enter a message before submitting.',
+    submitLabel = 'Submit',
+    submitClass = 'btn-primary',
+    presets = [],
+    onSubmit,
+  }) {
+    openModal(`
+      <div class="decision-modal-head">
+        ${badgeText ? `<span class="badge ${esc(badgeClass)}">${esc(badgeText)}</span>` : ''}
+        <h2>${esc(title)}</h2>
+        ${subtitle ? `<p>${esc(subtitle)}</p>` : ''}
+      </div>
+      <form id="decision-modal-form" style="display:flex;flex-direction:column;gap:10px;">
+        <div id="decision-error" class="form-error hidden"></div>
+        ${presets.length ? `
+          <div>
+            <div class="decision-presets-label">Quick suggestions</div>
+            <div class="decision-presets">
+              ${presets.map((p) => `<button type="button" class="preset-chip" data-preset="${esc(p)}">${esc(p)}</button>`).join('')}
+            </div>
+          </div>` : ''}
+        <div class="field">
+          <label for="decision-note">${esc(label)}${required ? ' *' : ' <span class="form-hint">(optional)</span>'}</label>
+          <textarea id="decision-note" name="note" class="textarea" rows="4" maxlength="600" placeholder="${esc(placeholder)}" ${required ? 'required' : ''}>${esc(defaultValue)}</textarea>
+          <div class="decision-shortcut-hint">Tip: Press Ctrl+Enter to submit, or Esc to cancel.</div>
+        </div>
+        <div class="decision-actions">
+          <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
+          <button type="submit" id="decision-submit-btn" class="btn ${esc(submitClass)}">${esc(submitLabel)}</button>
+        </div>
+      </form>
+    `);
+
+    const form = document.getElementById('decision-modal-form');
+    const textarea = document.getElementById('decision-note');
+    const errBox = document.getElementById('decision-error');
+    const submitBtn = document.getElementById('decision-submit-btn');
+    const chips = form.querySelectorAll('.preset-chip');
+
+    const syncChipState = () => {
+      const current = textarea.value.trim();
+      chips.forEach((chip) => chip.classList.toggle('selected', chip.dataset.preset === current));
+    };
+
+    chips.forEach((chip) => {
+      chip.addEventListener('click', () => {
+        textarea.value = chip.dataset.preset;
+        errBox.classList.add('hidden');
+        syncChipState();
+        textarea.focus();
+      });
+    });
+    textarea.addEventListener('input', () => {
+      errBox.classList.add('hidden');
+      syncChipState();
+    });
+    textarea.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        form.requestSubmit();
+      }
+    });
+    syncChipState();
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const note = textarea.value.trim();
+      if (required && !note) {
+        errBox.textContent = requiredError;
+        errBox.classList.remove('hidden');
+        textarea.focus();
+        return;
+      }
+      errBox.classList.add('hidden');
+      submitBtn.disabled = true;
+      const origLabel = submitBtn.textContent;
+      submitBtn.textContent = 'Saving...';
+      try {
+        await onSubmit(note);
+        closeModal();
+      } catch (err) {
+        errBox.textContent = err.message || 'Could not save decision.';
+        errBox.classList.remove('hidden');
+        submitBtn.disabled = false;
+        submitBtn.textContent = origLabel;
+      }
+    });
+  },
+
   async decideRequest(reqId, status) {
-    const note = prompt(
-      status === 'approved' ? 'Confirmation note for tenant:' : 'Reason for rejecting:',
-      status === 'approved' ? 'Confirmed! Welcome to RentTrust.' : 'Unit already booked.'
-    );
-    if (note === null) return;
-    try { await API.patch(`/api/owner/bookings/${reqId}/decision`, { status, owner_note: note }); toast(`Booking ${status}.`, 'success'); await this.refreshSession(); await this.render(); } catch (err) { toast(err.message, 'error'); }
+    const isApprove = status === 'approved';
+    this.openDecisionModal({
+      title: isApprove ? 'Confirm Booking Request' : 'Reject Booking Request',
+      subtitle: isApprove
+        ? 'Add a confirmation note for the tenant. Confirming a tenancy booking marks this property Unavailable.'
+        : 'Let the tenant know why this booking request could not be accepted.',
+      badgeText: isApprove ? 'Confirm Booking' : 'Reject Booking',
+      badgeClass: isApprove ? 'badge-available' : 'badge-unavailable',
+      label: isApprove ? 'Confirmation note for tenant' : 'Reason for rejecting',
+      placeholder: isApprove ? 'Confirmed! Welcome to RentTrust.' : 'Unit already booked.',
+      defaultValue: isApprove ? 'Confirmed! Welcome to RentTrust.' : '',
+      required: !isApprove,
+      requiredError: 'Please provide a reason for rejecting this booking.',
+      submitLabel: isApprove ? 'Confirm Booking' : 'Reject Booking',
+      submitClass: isApprove ? 'btn-mint' : 'btn-danger',
+      presets: isApprove
+        ? ['Confirmed! Welcome to RentTrust.', 'Booking confirmed. Please bring ID proof during move-in.']
+        : ['Unit already booked.', 'Dates do not match availability.', 'Incomplete tenant profile details.'],
+      onSubmit: async (note) => {
+        await API.patch(`/api/owner/bookings/${reqId}/decision`, { status, owner_note: note });
+        toast(`Booking ${status}.`, 'success');
+        await this.refreshSession();
+        await this.render();
+      },
+    });
   },
 
   async toggleAvailability(propId, nextAvail) {
@@ -718,51 +837,221 @@ const App = {
   },
 
   async reviewDoc(verifId, status) {
-    let admin_remarks = '';
-    let rejection_reason = '';
-    if (status === 'rejected') {
-      rejection_reason = prompt('Rejection reason (required):', 'Document image is blurry or details do not match.');
-      if (rejection_reason === null) return;
-      if (!rejection_reason.trim()) { toast('Rejection reason is required.', 'error'); return; }
-      admin_remarks = rejection_reason;
-    } else if (status === 'action_required') {
-      admin_remarks = prompt('Specify additional documents required:', 'Please upload a clearer address proof.');
-      if (admin_remarks === null) return;
-    } else {
-      admin_remarks = prompt('Approval remarks (optional):', 'Identity and documents verified cleanly.');
-      if (admin_remarks === null) return;
-    }
-    try {
-      await API.patch(`/api/admin/verifications/${verifId}/review`, { status, admin_remarks, rejection_reason });
-      toast(`Verification marked ${formatStatusLabel(status)}.`, 'success');
-      await this.render();
-    } catch (err) { toast(err.message, 'error'); }
+    const configs = {
+      action_required: {
+        title: 'Request Additional Documents',
+        subtitle: 'Tell the applicant exactly which document to re-upload. This message will appear on their dashboard and as a notification.',
+        badgeText: 'Action Required',
+        badgeClass: 'badge-action_required',
+        label: 'Documents required / instructions for user',
+        placeholder: 'Describe which document is missing, blurry, or needs to be re-uploaded...',
+        defaultValue: '',
+        required: true,
+        requiredError: 'Please specify which additional documents are required.',
+        submitLabel: 'Send Document Request',
+        submitClass: 'btn-primary',
+        presets: [
+          'Please upload a clearer address proof.',
+          'Government ID image is blurry — please re-upload.',
+          'Please upload a clear selfie holding your ID.',
+          'Name on ID does not match profile name.',
+          'Please upload valid property ownership proof.',
+        ],
+      },
+      rejected: {
+        title: 'Reject Verification Request',
+        subtitle: 'Explain why this verification was rejected. The applicant will see this reason and can resubmit corrected documents.',
+        badgeText: 'Reject Verification',
+        badgeClass: 'badge-unavailable',
+        label: 'Rejection reason',
+        placeholder: 'Explain clearly why this submission is being rejected...',
+        defaultValue: '',
+        required: true,
+        requiredError: 'A rejection reason is required.',
+        submitLabel: 'Reject Verification',
+        submitClass: 'btn-danger',
+        presets: [
+          'Document image is blurry or unreadable.',
+          'Submitted details do not match profile.',
+          'Invalid or expired document provided.',
+          'Incomplete document — upload all pages.',
+        ],
+      },
+      verified: {
+        title: 'Approve Verification',
+        subtitle: 'Confirm that you reviewed all submitted documents. The user will receive a Verified badge immediately.',
+        badgeText: 'Approve & Verify',
+        badgeClass: 'badge-available',
+        label: 'Approval remarks',
+        placeholder: 'Identity and documents verified cleanly.',
+        defaultValue: 'Identity and documents verified cleanly.',
+        required: false,
+        submitLabel: 'Approve Verification',
+        submitClass: 'btn-mint',
+        presets: [
+          'Identity and documents verified cleanly.',
+          'Identity and current address verified clearly.',
+          'Ownership proof verified successfully.',
+        ],
+      },
+    };
+    const cfg = configs[status];
+    if (!cfg) return;
+    this.openDecisionModal({
+      ...cfg,
+      onSubmit: async (note) => {
+        await API.patch(`/api/admin/verifications/${verifId}/review`, {
+          status,
+          admin_remarks: note,
+          rejection_reason: status === 'rejected' ? note : '',
+        });
+        toast(`Verification marked ${formatStatusLabel(status)}.`, 'success');
+        await this.render();
+      },
+    });
   },
 
   async reviewTenancyProof(proofId, status) {
-    let admin_remarks = '';
-    let rejection_reason = '';
-    if (status === 'rejected') {
-      rejection_reason = prompt('Rejection reason (required):', 'Agreement details are incomplete.');
-      if (rejection_reason === null || !rejection_reason.trim()) return;
-      admin_remarks = rejection_reason;
-    } else {
-      admin_remarks = prompt('Remarks:', status === 'verified' ? 'Tenancy proof verified.' : 'Please upload signed pages.');
-      if (admin_remarks === null) return;
-    }
-    try { await API.patch(`/api/admin/tenancy-proofs/${proofId}/review`, { status, admin_remarks, rejection_reason }); toast(`Tenancy proof ${formatStatusLabel(status)}.`, 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
+    const configs = {
+      action_required: {
+        title: 'Request Updated Tenancy Proof',
+        subtitle: 'Ask the tenant to upload the missing or clearer proof pages. This note appears in their Tenancy Proof section and notifications.',
+        badgeText: 'Action Required',
+        badgeClass: 'badge-action_required',
+        label: 'What needs to be uploaded',
+        placeholder: 'e.g., Please upload all signed pages of the rental agreement.',
+        defaultValue: '',
+        required: true,
+        requiredError: 'Please specify what needs to be resubmitted.',
+        submitLabel: 'Send Document Request',
+        submitClass: 'btn-primary',
+        presets: [
+          'Please upload all signed pages of the rental agreement.',
+          'Uploaded file is blurry — please upload a clearer copy.',
+          'Property address is missing on the proof.',
+        ],
+      },
+      rejected: {
+        title: 'Reject Tenancy Proof',
+        subtitle: 'Provide a clear reason so the tenant can submit a valid tenancy proof.',
+        badgeText: 'Reject Proof',
+        badgeClass: 'badge-unavailable',
+        label: 'Rejection reason',
+        placeholder: 'Agreement details are incomplete.',
+        defaultValue: '',
+        required: true,
+        requiredError: 'Rejection reason is required.',
+        submitLabel: 'Reject Proof',
+        submitClass: 'btn-danger',
+        presets: [
+          'Agreement details are incomplete.',
+          'Document does not match the booked property.',
+          'Invalid or unsigned tenancy document.',
+        ],
+      },
+      verified: {
+        title: 'Verify Tenancy Proof',
+        subtitle: 'Verifying this proof unlocks review access for the tenant on this property.',
+        badgeText: 'Verify Proof',
+        badgeClass: 'badge-available',
+        label: 'Approval remarks',
+        placeholder: 'Tenancy proof verified.',
+        defaultValue: 'Tenancy proof verified.',
+        required: false,
+        submitLabel: 'Verify Proof',
+        submitClass: 'btn-mint',
+        presets: ['Tenancy proof verified.', 'Signed rental agreement verified.'],
+      },
+    };
+    const cfg = configs[status];
+    if (!cfg) return;
+    this.openDecisionModal({
+      ...cfg,
+      onSubmit: async (note) => {
+        await API.patch(`/api/admin/tenancy-proofs/${proofId}/review`, {
+          status,
+          admin_remarks: note,
+          rejection_reason: status === 'rejected' ? note : '',
+        });
+        toast(`Tenancy proof ${formatStatusLabel(status)}.`, 'success');
+        await this.render();
+      },
+    });
   },
 
   async moderateReview(reviewId, status) {
-    const note = prompt('Moderation note (optional):', status === 'published' ? 'Approved for publication.' : 'Violates review guidelines.');
-    if (note === null) return;
-    try { await API.patch(`/api/admin/reviews/${reviewId}/moderate`, { moderation_status: status, admin_note: note }); toast(`Review ${status}.`, 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
+    const isPublish = status === 'published';
+    this.openDecisionModal({
+      title: isPublish ? 'Publish Review' : 'Reject Review',
+      subtitle: isPublish
+        ? 'Approved reviews become publicly visible on the property page.'
+        : 'Rejected reviews stay hidden from the public property listing.',
+      badgeText: isPublish ? 'Publish' : 'Reject',
+      badgeClass: isPublish ? 'badge-available' : 'badge-unavailable',
+      label: 'Moderation note',
+      placeholder: isPublish ? 'Approved for publication.' : 'Violates review guidelines.',
+      defaultValue: isPublish ? 'Approved for publication.' : '',
+      required: false,
+      submitLabel: isPublish ? 'Publish Review' : 'Reject Review',
+      submitClass: isPublish ? 'btn-mint' : 'btn-danger',
+      presets: isPublish
+        ? ['Approved for publication.', 'Authentic verified-stay review.']
+        : ['Violates review guidelines.', 'Contains inappropriate or unverified claims.'],
+      onSubmit: async (note) => {
+        await API.patch(`/api/admin/reviews/${reviewId}/moderate`, { moderation_status: status, admin_note: note });
+        toast(`Review ${status}.`, 'success');
+        await this.render();
+      },
+    });
   },
 
   async verifyProperty(propId, tier) {
-    const verification_note = prompt('Admin note:', tier === 'verified' ? 'Ownership and listing verified by RentTrust.' : '');
-    if (verification_note === null) return;
-    try { await API.patch(`/api/admin/properties/${propId}/verify`, { verification_tier: tier, verification_note }); toast(`Property tier set to ${tier}.`, 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
+    const cfgMap = {
+      verified: {
+        title: 'Approve & Verify Property',
+        subtitle: 'This listing will receive the Verified badge on RentTrust.',
+        badgeText: 'Verified Listing',
+        badgeClass: 'badge-available',
+        defaultValue: 'Ownership and listing verified by RentTrust.',
+        submitLabel: 'Approve Property',
+        submitClass: 'btn-mint',
+        presets: ['Ownership and listing verified by RentTrust.', 'Photos, address, and ownership verified.'],
+      },
+      sample: {
+        title: 'Set Property as Free Sample',
+        subtitle: 'Mark this listing as a sample/unverified preview listing.',
+        badgeText: 'Free Sample',
+        badgeClass: 'badge-sample',
+        defaultValue: '',
+        submitLabel: 'Set Sample',
+        submitClass: 'btn-primary',
+        presets: ['Pending full property ownership review.'],
+      },
+      rejected: {
+        title: 'Reject Property Listing',
+        subtitle: 'Let the owner know why this listing could not be approved.',
+        badgeText: 'Reject Listing',
+        badgeClass: 'badge-unavailable',
+        defaultValue: '',
+        submitLabel: 'Reject Property',
+        submitClass: 'btn-danger',
+        required: true,
+        requiredError: 'Please add a reason for rejecting this property.',
+        presets: ['Property ownership proof is missing.', 'Listing details or photos are incomplete.', 'Duplicate or inaccurate listing details.'],
+      },
+    };
+    const cfg = cfgMap[tier];
+    if (!cfg) return;
+    this.openDecisionModal({
+      ...cfg,
+      label: 'Admin note',
+      placeholder: 'Add a note for the property owner...',
+      onSubmit: async (verification_note) => {
+        await API.patch(`/api/admin/properties/${propId}/verify`, { verification_tier: tier, verification_note });
+        toast(`Property tier set to ${tier}.`, 'success');
+        await this.render();
+      },
+    });
   },
 
   async toggleUserActive(userId, nextState) {
