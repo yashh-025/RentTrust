@@ -1394,10 +1394,102 @@ app.post('/api/notifications/read-all', requireAuth, asyncRoute(async (req, res)
 }));
 
 // =======================
-// Subscriptions & Payments
+// Subscriptions & Payments (Online-only Premium -> Admin, Cash/Online Tenant -> Owner, Verified Property -> Owner & Admin)
 // =======================
+const ONLINE_PAYMENT_METHODS = new Set(['Online - UPI', 'Online - Card', 'Online - Net Banking']);
+const ALLOWED_PURPOSES = new Set(['Rent', 'Security Deposit', 'Rent + Deposit', 'Booking Advance']);
+
+function parseBookingId(planName) {
+  const m = /^booking:(\d+)$/.exec(String(planName || ''));
+  return m ? Number(m[1]) : null;
+}
+
+function parsePropertyId(billingCycle) {
+  const m = /^property:(\d+)$/.exec(String(billingCycle || ''));
+  return m ? Number(m[1]) : null;
+}
+
+function splitPaymentNote(description) {
+  const raw = String(description || '');
+  const idx = raw.indexOf(' | Note: ');
+  if (idx === -1) return { base: raw, note: '' };
+  return { base: raw.slice(0, idx), note: raw.slice(idx + 9).trim() };
+}
+
+function appendPaymentNote(description, note) {
+  const { base } = splitPaymentNote(description);
+  const cleanNote = String(note || '').replace(/\s+/g, ' ').trim();
+  if (!cleanNote) return base.slice(0, 350);
+  const suffix = ` | Note: ${cleanNote}`;
+  return (base.slice(0, Math.max(0, 350 - suffix.length)) + suffix).slice(0, 350);
+}
+
+function validateAndFormatOnlineMethod(body) {
+  const method = String(body?.payment_method || '').trim();
+  if (!ONLINE_PAYMENT_METHODS.has(method)) {
+    return { error: 'Please select a valid online payment method (UPI, Card, or Net Banking).' };
+  }
+  const detail = String(body?.payment_detail || '').trim();
+  if (method === 'Online - UPI') {
+    if (!detail || !/^[^\s@]+@[^\s@]+$/.test(detail)) {
+      return { error: 'Enter a valid demo UPI ID (for example: demo@upi).' };
+    }
+    return { method, detailLabel: `UPI ${detail.slice(0, 40)}` };
+  }
+  if (method === 'Online - Card') {
+    const digits = detail.replace(/\D/g, '');
+    if (digits.length < 12 || digits.length > 19) {
+      return { error: 'Enter a valid 12–19 digit demo card number (no real card needed).' };
+    }
+    const last4 = digits.slice(-4);
+    // Never store raw card number or CVV — masked last 4 digits only.
+    return { method, detailLabel: `Card ****${last4}` };
+  }
+  if (!detail || detail.length < 2) {
+    return { error: 'Please select a bank for Net Banking.' };
+  }
+  return { method, detailLabel: `Bank: ${detail.slice(0, 40)}` };
+}
+
+function enrichPaymentRow(row) {
+  if (!row) return row;
+  const bookingId = parseBookingId(row.plan_name);
+  const propertyId = parsePropertyId(row.billing_cycle);
+  const { base, note } = splitPaymentNote(row.description);
+  const isPremium = row.plan_name === 'premium' && (row.record_type === 'subscription' || row.record_type === 'payment');
+  const isBookingPayment = bookingId !== null;
+  const paymentCategory = isBookingPayment
+    ? (row.property_verification_tier === 'verified' ? 'verified_property' : 'booking')
+    : isPremium
+      ? 'premium'
+      : 'plan';
+  return {
+    ...row,
+    booking_id: bookingId,
+    property_id: propertyId,
+    description_clean: base,
+    decision_note: note,
+    is_premium: isPremium,
+    is_booking_payment: isBookingPayment,
+    is_verified_property: row.property_verification_tier === 'verified',
+    payment_category: paymentCategory,
+    display_status: row.payment_status === 'failed' && row.subscription_status === 'rejected'
+      ? 'rejected'
+      : row.payment_status,
+  };
+}
+
 app.get('/api/payments', requireAuth, asyncRoute(async (req, res) => {
-  const records = await query('SELECT * FROM subscriptions_payments WHERE user_id = ? ORDER BY created_at DESC, id DESC', [req.user.id]);
+  const rows = await query(`
+    SELECT sp.*, p.title AS property_title, p.verification_tier AS property_verification_tier,
+      o.name AS owner_name, o.id AS owner_id
+    FROM subscriptions_payments sp
+    LEFT JOIN properties p ON p.id = CASE WHEN sp.billing_cycle LIKE 'property:%' THEN CAST(SUBSTRING(sp.billing_cycle, 10) AS UNSIGNED) ELSE NULL END
+    LEFT JOIN users o ON o.id = p.owner_id
+    WHERE sp.user_id = ?
+    ORDER BY sp.created_at DESC, sp.id DESC
+  `, [req.user.id]);
+  const records = rows.map(enrichPaymentRow);
   res.json({
     current_plan: req.user.subscription_plan || 'standard',
     plans: req.user.role === 'owner' ? PLANS.owner : PLANS.tenant,
@@ -1405,50 +1497,313 @@ app.get('/api/payments', requireAuth, asyncRoute(async (req, res) => {
   });
 }));
 
+// Premium subscription checkout -> ONLINE ONLY fake/demo payment, waits for Admin Accept/Reject before unlocking Premium
 app.post('/api/subscriptions/upgrade', requireRole('tenant', 'owner'), asyncRoute(async (req, res) => {
   const targetPlan = req.body?.plan_name === 'standard' ? 'standard' : 'premium';
-  const method = String(req.body?.payment_method || 'UPI (Sandbox Demo)').trim().slice(0, 60);
   const planList = req.user.role === 'owner' ? PLANS.owner : PLANS.tenant;
   const plan = planList.find((p) => p.id === targetPlan) || planList[0];
   const now = new Date();
   const nowSql = toSqlDate(now);
-  const validUntil = targetPlan === 'premium'
-    ? toSqlDate(new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000))
-    : null;
   const txnRef = `TXN-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   const receipt = `RT-REC-${Math.floor(100000 + Math.random() * 900000)}`;
 
-  const { record, updatedUser } = await withTransaction(async (tx) => {
-    await tx.execute('UPDATE users SET subscription_plan = ?, updated_at = ? WHERE id = ?', [targetPlan, nowSql, req.user.id]);
-    const ins = await tx.execute(
-      `INSERT INTO subscriptions_payments (user_id, record_type, plan_name, billing_cycle, subscription_status, amount_inr, payment_method, payment_status, transaction_ref, receipt_number, description, valid_until, created_at)
-       VALUES (?, 'payment', ?, 'monthly', 'active', ?, ?, 'paid', ?, ?, ?, ?, ?)`,
-      [
-        req.user.id,
-        plan.id,
-        plan.price_inr,
-        method,
-        txnRef,
-        receipt,
-        `${plan.name} monthly subscription (recorded demo transaction)`,
-        validUntil,
-        nowSql,
-      ]
-    );
-    const rec = await tx.queryOne('SELECT * FROM subscriptions_payments WHERE id = ?', [Number(ins.insertId)]);
-    const usr = await tx.queryOne('SELECT * FROM users WHERE id = ?', [req.user.id]);
-    return { record: rec, updatedUser: usr };
-  });
+  if (targetPlan === 'standard') {
+    const { record, updatedUser } = await withTransaction(async (tx) => {
+      await tx.execute('UPDATE users SET subscription_plan = ?, updated_at = ? WHERE id = ?', ['standard', nowSql, req.user.id]);
+      const ins = await tx.execute(
+        `INSERT INTO subscriptions_payments (user_id, record_type, plan_name, billing_cycle, subscription_status, amount_inr, payment_method, payment_status, transaction_ref, receipt_number, description, valid_until, created_at)
+         VALUES (?, 'subscription', 'standard', 'monthly', 'active', 0, 'Free Plan', 'paid', ?, ?, ?, NULL, ?)`,
+        [req.user.id, txnRef, receipt, `Switched to ${plan.name} (Free plan)`, nowSql]
+      );
+      const rec = await tx.queryOne('SELECT * FROM subscriptions_payments WHERE id = ?', [Number(ins.insertId)]);
+      const usr = await tx.queryOne('SELECT * FROM users WHERE id = ?', [req.user.id]);
+      return { record: rec, updatedUser: usr };
+    });
+    await logAudit(req.user.id, 'PLAN_SWITCH_STANDARD', 'subscription', record.id, `Switched to Standard (${receipt})`);
+    return res.json({ ok: true, user: sanitizeUser(updatedUser), record: enrichPaymentRow(record), message: `Switched to ${plan.name}.` });
+  }
 
+  // Premium: strictly ONLINE ONLY (no Cash) and must be accepted by Admin before unlocking
+  const rawMethod = String(req.body?.payment_method || '').trim();
+  if (/cash/i.test(rawMethod)) {
+    return res.status(400).json({ error: 'Premium subscription accepts online payments only (UPI, Card, or Net Banking).' });
+  }
+  const validated = validateAndFormatOnlineMethod(req.body);
+  if (validated.error) return res.status(400).json({ error: validated.error });
+
+  const pendingExisting = await queryOne(
+    `SELECT id FROM subscriptions_payments
+     WHERE user_id = ? AND record_type = 'subscription' AND plan_name = 'premium' AND payment_status = 'pending'
+     LIMIT 1`,
+    [req.user.id]
+  );
+  if (pendingExisting) {
+    return res.status(409).json({ error: 'You already have a Premium payment pending Admin confirmation. Please wait for approval or rejection.' });
+  }
+
+  const desc = `${plan.name} monthly subscription (Demo Online · ${validated.detailLabel})`.slice(0, 350);
+  const ins = await execute(
+    `INSERT INTO subscriptions_payments (user_id, record_type, plan_name, billing_cycle, subscription_status, amount_inr, payment_method, payment_status, transaction_ref, receipt_number, description, valid_until, created_at)
+     VALUES (?, 'subscription', 'premium', 'monthly', 'pending_admin', ?, ?, 'pending', ?, ?, ?, NULL, ?)`,
+    [req.user.id, plan.price_inr, validated.method, txnRef, receipt, desc, nowSql]
+  );
+  const rec = await queryOne('SELECT * FROM subscriptions_payments WHERE id = ?', [Number(ins.insertId)]);
+
+  await notifyAdmins(
+    'payment',
+    `New Premium Payment (${req.user.role === 'owner' ? 'Owner' : 'Tenant'})`,
+    `${req.user.name} submitted ₹${plan.price_inr} via ${validated.method} (${receipt}) for ${plan.name}. Accept or reject to unlock Premium access.`,
+    '#/admin'
+  );
   await createNotification(
     req.user.id,
     'payment',
-    `Plan Updated to ${plan.name}`,
-    `Receipt ${receipt} recorded for ₹${plan.price_inr}.`,
-    req.user.role === 'owner' ? '#/owner/payments' : '#/dashboard/payments'
+    'Premium Payment Pending Admin Approval',
+    `Your online payment of ₹${plan.price_inr} (${receipt}) was sent to Admin. Premium access will unlock once Admin accepts it.`,
+    req.user.role === 'owner' ? '#/owner/premium' : '#/dashboard/premium'
   );
-  await logAudit(req.user.id, 'PLAN_UPGRADE', 'subscription', record.id, `Switched to ${plan.name} (${receipt})`);
-  res.json({ ok: true, user: sanitizeUser(updatedUser), record });
+  await logAudit(req.user.id, 'PREMIUM_PAYMENT_SUBMITTED', 'payment', rec.id, `Submitted ₹${plan.price_inr} ${validated.method} (${receipt}) for ${plan.name} — pending admin`);
+  res.status(201).json({
+    ok: true,
+    pending: true,
+    user: sanitizeUser(req.user),
+    record: enrichPaymentRow(rec),
+    message: `Payment of ₹${plan.price_inr} submitted to Admin. Premium access unlocks after Admin accepts it.`,
+  });
+}));
+
+// Tenant -> Owner booking/rent payment (Cash OR Online sandbox; ALWAYS pending until Owner/Admin accepts)
+app.post('/api/tenant/bookings/:id/pay', requireRole('tenant'), asyncRoute(async (req, res) => {
+  const bookingId = Number(req.params.id);
+  const booking = await queryOne(`
+    SELECT b.*, p.id AS prop_id, p.title AS property_title, p.owner_id, p.rent_monthly, p.deposit, p.verification_tier
+    FROM bookings b
+    JOIN properties p ON p.id = b.property_id
+    WHERE b.id = ? AND b.tenant_id = ?
+  `, [bookingId, req.user.id]);
+  if (!booking) return res.status(404).json({ error: 'Booking not found.' });
+  if (booking.status !== 'approved') {
+    return res.status(400).json({ error: 'You can only make payments after the Owner approves your booking.' });
+  }
+
+  const pendingDup = await queryOne(
+    `SELECT id FROM subscriptions_payments
+     WHERE user_id = ? AND record_type = 'payment' AND plan_name = ? AND payment_status = 'pending'
+     LIMIT 1`,
+    [req.user.id, `booking:${bookingId}`]
+  );
+  if (pendingDup) {
+    return res.status(409).json({ error: 'Payment pending — you already have a payment awaiting confirmation for this booking.' });
+  }
+
+  const rawMethod = String(req.body?.payment_method || '').trim();
+  const isCash = rawMethod.toLowerCase() === 'cash';
+  let method = 'Cash';
+  let detailLabel = 'Cash handover';
+  if (!isCash) {
+    const validated = validateAndFormatOnlineMethod(req.body);
+    if (validated.error) return res.status(400).json({ error: validated.error });
+    method = validated.method;
+    detailLabel = `Demo ${validated.detailLabel}`;
+  } else {
+    const note = String(req.body?.payment_detail || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (note) detailLabel = `Cash (${note})`;
+  }
+
+  const amount = Math.round(Number(req.body?.amount_inr || 0));
+  if (!Number.isFinite(amount) || amount < 100 || amount > 1000000) {
+    return res.status(400).json({ error: 'Enter a valid payment amount between ₹100 and ₹10,00,000.' });
+  }
+
+  const purpose = ALLOWED_PURPOSES.has(String(req.body?.purpose || '')) ? String(req.body.purpose) : 'Rent';
+  const isVerifiedProp = booking.verification_tier === 'verified';
+  const nowSql = toSqlDate(new Date());
+  const txnPrefix = isCash ? 'CASH' : 'TXN';
+  const txnRef = `${txnPrefix}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const receipt = `RT-PAY-${Math.floor(100000 + Math.random() * 900000)}`;
+  const desc = `${purpose} payment for "${booking.property_title.slice(0, 90)}" (${detailLabel})${isVerifiedProp ? ' [Verified Property]' : ''}`.slice(0, 350);
+
+  const ins = await execute(
+    `INSERT INTO subscriptions_payments (user_id, record_type, plan_name, billing_cycle, subscription_status, amount_inr, payment_method, payment_status, transaction_ref, receipt_number, description, valid_until, created_at)
+     VALUES (?, 'payment', ?, ?, 'pending_owner', ?, ?, 'pending', ?, ?, ?, NULL, ?)`,
+    [req.user.id, `booking:${bookingId}`, `property:${booking.prop_id}`, amount, method, txnRef, receipt, desc, nowSql]
+  );
+  const rec = await queryOne(`
+    SELECT sp.*, p.title AS property_title, p.verification_tier AS property_verification_tier, o.name AS owner_name, o.id AS owner_id
+    FROM subscriptions_payments sp
+    LEFT JOIN properties p ON p.id = ?
+    LEFT JOIN users o ON o.id = p.owner_id
+    WHERE sp.id = ?
+  `, [booking.prop_id, Number(ins.insertId)]);
+
+  const kindText = isCash ? 'Cash payment' : `${method} payment`;
+  await createNotification(
+    booking.owner_id,
+    'payment',
+    `New ${isCash ? 'Cash' : 'Online'} Payment Received`,
+    `${req.user.name} submitted a ₹${amount.toLocaleString('en-IN')} ${kindText} for "${booking.property_title}" (${purpose}, ${receipt}). Please Accept or Reject.`,
+    '#/owner/payments'
+  );
+  await createNotification(
+    req.user.id,
+    'payment',
+    'Payment Pending Confirmation',
+    `Your ₹${amount.toLocaleString('en-IN')} ${kindText} for "${booking.property_title}" (${receipt}) is pending until the Owner${isVerifiedProp ? ' or Admin' : ''} confirms receipt.`,
+    '#/dashboard/payments'
+  );
+  if (isVerifiedProp) {
+    await notifyAdmins(
+      'payment',
+      'Verified Property Payment Pending',
+      `${req.user.name} submitted ₹${amount.toLocaleString('en-IN')} (${method}, ${receipt}) for verified property "${booking.property_title}". Accept or reject in Admin Payments.`,
+      '#/admin'
+    );
+  }
+  await logAudit(req.user.id, 'TENANT_PAYMENT_SUBMITTED', 'payment', rec.id, `Booking #${bookingId} ₹${amount} via ${method} (${receipt})`);
+  res.status(201).json({
+    ok: true,
+    record: enrichPaymentRow(rec),
+    message: isCash
+      ? 'Cash payment recorded! Status stays Pending until the Owner confirms receiving your cash.'
+      : 'Online payment submitted! Status stays Pending until the Owner confirms receipt.',
+  });
+}));
+
+// Owner Accept / Reject incoming Tenant booking payment
+app.patch('/api/owner/payments/:id/decision', requireRole('owner'), asyncRoute(async (req, res) => {
+  const paymentId = Number(req.params.id);
+  const decision = String(req.body?.decision || '').toLowerCase();
+  if (!['accept', 'reject'].includes(decision)) {
+    return res.status(400).json({ error: 'Decision must be accept or reject.' });
+  }
+  const note = String(req.body?.note || '').trim().slice(0, 200);
+  if (decision === 'reject' && !note) {
+    return res.status(400).json({ error: 'Please provide a reason for rejecting this payment.' });
+  }
+
+  const payment = await queryOne(`
+    SELECT sp.*, p.id AS prop_id, p.title AS property_title, p.owner_id, p.verification_tier, u.name AS tenant_name
+    FROM subscriptions_payments sp
+    JOIN properties p ON p.id = CASE WHEN sp.billing_cycle LIKE 'property:%' THEN CAST(SUBSTRING(sp.billing_cycle, 10) AS UNSIGNED) ELSE NULL END
+    JOIN users u ON u.id = sp.user_id
+    WHERE sp.id = ? AND sp.record_type = 'payment' AND sp.plan_name LIKE 'booking:%'
+  `, [paymentId]);
+  if (!payment) return res.status(404).json({ error: 'Tenant payment record not found.' });
+  if (payment.owner_id !== req.user.id) {
+    return res.status(403).json({ error: 'You can only manage payments for your own properties.' });
+  }
+  if (payment.payment_status !== 'pending') {
+    return res.status(400).json({ error: `This payment has already been marked ${payment.payment_status}.` });
+  }
+
+  const nextPaymentStatus = decision === 'accept' ? 'paid' : 'failed';
+  const nextSubStatus = decision === 'accept' ? 'accepted' : 'rejected';
+  const updatedDesc = appendPaymentNote(payment.description, note || (decision === 'accept' ? `Accepted by owner ${req.user.name}` : ''));
+
+  await execute(
+    'UPDATE subscriptions_payments SET payment_status = ?, subscription_status = ?, description = ? WHERE id = ?',
+    [nextPaymentStatus, nextSubStatus, updatedDesc, paymentId]
+  );
+
+  await createNotification(
+    payment.user_id,
+    'payment',
+    decision === 'accept' ? 'Payment Accepted — Done!' : 'Payment Rejected — Remake Required',
+    decision === 'accept'
+      ? `Payment done! Owner confirmed your ₹${payment.amount_inr.toLocaleString('en-IN')} ${payment.payment_method} payment for "${payment.property_title}" (${payment.receipt_number}).`
+      : `Owner rejected your ₹${payment.amount_inr.toLocaleString('en-IN')} payment for "${payment.property_title}" (${payment.receipt_number}). Reason: ${note}. You can remake the payment.`,
+    '#/dashboard/payments'
+  );
+  if (payment.verification_tier === 'verified') {
+    await notifyAdmins(
+      'payment',
+      `Verified Property Payment ${decision === 'accept' ? 'Accepted' : 'Rejected'}`,
+      `Owner ${req.user.name} ${decision === 'accept' ? 'accepted' : 'rejected'} ₹${payment.amount_inr.toLocaleString('en-IN')} (${payment.receipt_number}) from ${payment.tenant_name}.`,
+      '#/admin'
+    );
+  }
+  await logAudit(req.user.id, `OWNER_PAYMENT_${decision.toUpperCase()}ED`, 'payment', paymentId, `${payment.receipt_number} ₹${payment.amount_inr} ${decision}ed. ${note}`);
+  res.json({ ok: true, payment_status: nextPaymentStatus, subscription_status: nextSubStatus });
+}));
+
+// Admin Accept / Reject Premium subscription payments AND Verified-property/booking payments
+app.patch('/api/admin/payments/:id/decision', requireRole('admin'), asyncRoute(async (req, res) => {
+  const paymentId = Number(req.params.id);
+  const decision = String(req.body?.decision || '').toLowerCase();
+  if (!['accept', 'reject'].includes(decision)) {
+    return res.status(400).json({ error: 'Decision must be accept or reject.' });
+  }
+  const note = String(req.body?.note || '').trim().slice(0, 200);
+  if (decision === 'reject' && !note) {
+    return res.status(400).json({ error: 'Please provide a reason for rejecting this payment.' });
+  }
+
+  const payment = await queryOne(`
+    SELECT sp.*, u.name AS payer_name, u.role AS payer_role,
+      p.title AS property_title, p.owner_id, p.verification_tier
+    FROM subscriptions_payments sp
+    JOIN users u ON u.id = sp.user_id
+    LEFT JOIN properties p ON p.id = CASE WHEN sp.billing_cycle LIKE 'property:%' THEN CAST(SUBSTRING(sp.billing_cycle, 10) AS UNSIGNED) ELSE NULL END
+    WHERE sp.id = ?
+  `, [paymentId]);
+  if (!payment) return res.status(404).json({ error: 'Payment record not found.' });
+  if (payment.payment_status !== 'pending') {
+    return res.status(400).json({ error: `This payment has already been marked ${payment.payment_status}.` });
+  }
+
+  const isPremium = payment.record_type === 'subscription' && payment.plan_name === 'premium';
+  const nextPaymentStatus = decision === 'accept' ? 'paid' : 'failed';
+  const nextSubStatus = decision === 'accept' ? (isPremium ? 'active' : 'accepted') : 'rejected';
+  const validUntil = (isPremium && decision === 'accept')
+    ? toSqlDate(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000))
+    : null;
+  const updatedDesc = appendPaymentNote(payment.description, note || (decision === 'accept' ? `Accepted by admin ${req.user.name}` : ''));
+  const nowSql = toSqlDate(new Date());
+
+  await withTransaction(async (tx) => {
+    await tx.execute(
+      'UPDATE subscriptions_payments SET payment_status = ?, subscription_status = ?, valid_until = ?, description = ? WHERE id = ?',
+      [nextPaymentStatus, nextSubStatus, validUntil, updatedDesc, paymentId]
+    );
+    if (isPremium && decision === 'accept') {
+      await tx.execute('UPDATE users SET subscription_plan = ?, updated_at = ? WHERE id = ?', ['premium', nowSql, payment.user_id]);
+    }
+  });
+
+  if (isPremium) {
+    const link = payment.payer_role === 'owner' ? '#/owner/premium' : '#/dashboard/premium';
+    await createNotification(
+      payment.user_id,
+      'payment',
+      decision === 'accept' ? 'Premium Access Unlocked!' : 'Premium Payment Rejected',
+      decision === 'accept'
+        ? `Admin accepted your ₹${payment.amount_inr.toLocaleString('en-IN')} payment (${payment.receipt_number}). You now have full Premium access!`
+        : `Admin rejected your Premium payment (${payment.receipt_number}). Reason: ${note}. Please remake the online payment to unlock Premium.`,
+      link
+    );
+  } else {
+    await createNotification(
+      payment.user_id,
+      'payment',
+      decision === 'accept' ? 'Payment Accepted — Done!' : 'Payment Rejected — Remake Required',
+      decision === 'accept'
+        ? `Payment done! Admin confirmed your ₹${payment.amount_inr.toLocaleString('en-IN')} payment for "${payment.property_title || 'booking'}" (${payment.receipt_number}).`
+        : `Admin rejected your ₹${payment.amount_inr.toLocaleString('en-IN')} payment (${payment.receipt_number}). Reason: ${note}. You can remake the payment.`,
+      '#/dashboard/payments'
+    );
+    if (payment.owner_id) {
+      await createNotification(
+        payment.owner_id,
+        'payment',
+        `Admin ${decision === 'accept' ? 'Confirmed' : 'Rejected'} Tenant Payment`,
+        `Admin ${decision === 'accept' ? 'accepted' : 'rejected'} ${payment.payer_name}'s ₹${payment.amount_inr.toLocaleString('en-IN')} payment (${payment.receipt_number}) for "${payment.property_title || 'property'}".`,
+        '#/owner/payments'
+      );
+    }
+  }
+
+  await logAudit(req.user.id, `ADMIN_PAYMENT_${decision.toUpperCase()}ED`, 'payment', paymentId, `${payment.receipt_number} (${isPremium ? 'premium' : 'booking'}) ₹${payment.amount_inr} ${decision}ed. ${note}`);
+  res.json({ ok: true, payment_status: nextPaymentStatus, subscription_status: nextSubStatus });
 }));
 
 // =======================
@@ -1475,7 +1830,7 @@ app.get('/api/tenant/dashboard', requireRole('tenant'), asyncRoute(async (req, r
       ORDER BY v.id DESC
     `, [req.user.id]),
     query(`
-      SELECT b.*, p.title AS property_title, p.locality, p.property_type, p.rent_monthly,
+      SELECT b.*, p.title AS property_title, p.locality, p.property_type, p.rent_monthly, p.deposit,
         p.image_url, p.verification_tier, p.availability, p.contact_phone, p.contact_email, u.name AS owner_name,
         (SELECT id FROM reviews rv WHERE rv.property_id = p.id AND rv.tenant_id = b.tenant_id AND rv.target_type = 'property' LIMIT 1) AS review_id
       FROM bookings b
@@ -1511,7 +1866,15 @@ app.get('/api/tenant/dashboard', requireRole('tenant'), asyncRoute(async (req, r
       WHERE r.tenant_id = ? ORDER BY r.created_at DESC
     `, [req.user.id]),
     query('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 60', [req.user.id]),
-    query('SELECT * FROM subscriptions_payments WHERE user_id = ? ORDER BY created_at DESC, id DESC', [req.user.id]),
+    query(`
+      SELECT sp.*, p.title AS property_title, p.verification_tier AS property_verification_tier,
+        o.name AS owner_name, o.id AS owner_id
+      FROM subscriptions_payments sp
+      LEFT JOIN properties p ON p.id = CASE WHEN sp.billing_cycle LIKE 'property:%' THEN CAST(SUBSTRING(sp.billing_cycle, 10) AS UNSIGNED) ELSE NULL END
+      LEFT JOIN users o ON o.id = p.owner_id
+      WHERE sp.user_id = ?
+      ORDER BY sp.created_at DESC, sp.id DESC
+    `, [req.user.id]),
     query(`
       SELECT DISTINCT p.id, p.title, p.locality
       FROM properties p
@@ -1522,11 +1885,19 @@ app.get('/api/tenant/dashboard', requireRole('tenant'), asyncRoute(async (req, r
   ]);
 
   const docs = rawDocs.map(formatVerificationRow);
+  const enrichedPayments = payments.map(enrichPaymentRow);
+  const latestPaymentByBooking = new Map();
+  for (const pay of enrichedPayments) {
+    if (pay.booking_id && !latestPaymentByBooking.has(pay.booking_id)) {
+      latestPaymentByBooking.set(pay.booking_id, pay);
+    }
+  }
   const bookings = rawBookings.map((r) => ({
     ...r,
     owner_contact: r.status === 'approved'
       ? { phone: r.contact_phone, email: r.contact_email, unlocked: true }
       : { phone: 'Unlocked on approval', email: '', unlocked: false },
+    latest_payment: latestPaymentByBooking.get(r.id) || null,
   }));
   const savedSet = new Set(savedRows.map((s) => s.id));
 
@@ -1542,7 +1913,7 @@ app.get('/api/tenant/dashboard', requireRole('tenant'), asyncRoute(async (req, r
     eligible_review_properties: eligibleProperties,
     notifications,
     unread_notifications: notifications.filter((n) => !n.is_read).length,
-    payments,
+    payments: enrichedPayments,
     plans: PLANS.tenant,
   });
 }));
@@ -1551,7 +1922,7 @@ app.get('/api/tenant/dashboard', requireRole('tenant'), asyncRoute(async (req, r
 // Owner Dashboard (Strictly Owner role!)
 // =======================
 app.get('/api/owner/dashboard', requireRole('owner'), asyncRoute(async (req, res) => {
-  const [rawProperties, incomingBookings, rawVerifications, ownerReviews, notifications, payments] = await Promise.all([
+  const [rawProperties, incomingBookings, rawVerifications, ownerReviews, notifications, payments, rawIncomingPayments] = await Promise.all([
     query(`
       SELECT p.*,
         (SELECT COUNT(*) FROM bookings rr WHERE rr.property_id = p.id AND rr.status = 'pending') AS pending_requests,
@@ -1593,6 +1964,15 @@ app.get('/api/owner/dashboard', requireRole('owner'), asyncRoute(async (req, res
     `, [req.user.id]),
     query('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 60', [req.user.id]),
     query('SELECT * FROM subscriptions_payments WHERE user_id = ? ORDER BY created_at DESC, id DESC', [req.user.id]),
+    query(`
+      SELECT sp.*, p.title AS property_title, p.verification_tier AS property_verification_tier,
+        t.name AS tenant_name, t.email AS tenant_email, t.phone AS tenant_phone
+      FROM subscriptions_payments sp
+      JOIN properties p ON p.id = CASE WHEN sp.billing_cycle LIKE 'property:%' THEN CAST(SUBSTRING(sp.billing_cycle, 10) AS UNSIGNED) ELSE NULL END
+      JOIN users t ON t.id = sp.user_id
+      WHERE sp.record_type = 'payment' AND sp.plan_name LIKE 'booking:%' AND p.owner_id = ?
+      ORDER BY CASE sp.payment_status WHEN 'pending' THEN 0 ELSE 1 END, sp.created_at DESC, sp.id DESC
+    `, [req.user.id]),
   ]);
 
   const properties = rawProperties.map((p) => ({
@@ -1601,6 +1981,8 @@ app.get('/api/owner/dashboard', requireRole('owner'), asyncRoute(async (req, res
     avg_rating: p.avg_rating ? Number(Number(p.avg_rating).toFixed(1)) : null,
   }));
   const verifications = rawVerifications.map(formatVerificationRow);
+  const enrichedPayments = payments.map(enrichPaymentRow);
+  const incomingPayments = rawIncomingPayments.map(enrichPaymentRow);
 
   res.json({
     user: sanitizeUser(req.user),
@@ -1610,6 +1992,7 @@ app.get('/api/owner/dashboard', requireRole('owner'), asyncRoute(async (req, res
       pending_listings: properties.filter((p) => p.verification_tier === 'pending').length,
       pending_requests: incomingBookings.filter((r) => r.status === 'pending').length,
       approved_requests: incomingBookings.filter((r) => r.status === 'approved').length,
+      pending_payments: incomingPayments.filter((p) => p.payment_status === 'pending').length,
     },
     properties,
     incoming_requests: incomingBookings,
@@ -1618,7 +2001,8 @@ app.get('/api/owner/dashboard', requireRole('owner'), asyncRoute(async (req, res
     reviews: ownerReviews,
     notifications,
     unread_notifications: notifications.filter((n) => !n.is_read).length,
-    payments,
+    payments: enrichedPayments,
+    incoming_payments: incomingPayments,
     plans: PLANS.owner,
   });
 }));
@@ -1851,14 +2235,19 @@ app.get('/api/admin/overview', requireRole('admin'), asyncRoute(async (req, res)
       ORDER BY CASE r.moderation_status WHEN 'pending' THEN 0 ELSE 1 END, r.created_at DESC
     `),
     query(`
-      SELECT sp.*, u.name AS user_name, u.email AS user_email, u.role AS user_role
+      SELECT sp.*, u.name AS user_name, u.email AS user_email, u.role AS user_role,
+        p.title AS property_title, p.verification_tier AS property_verification_tier,
+        o.name AS owner_name, o.id AS owner_id
       FROM subscriptions_payments sp
       JOIN users u ON u.id = sp.user_id
-      ORDER BY sp.created_at DESC
+      LEFT JOIN properties p ON p.id = CASE WHEN sp.billing_cycle LIKE 'property:%' THEN CAST(SUBSTRING(sp.billing_cycle, 10) AS UNSIGNED) ELSE NULL END
+      LEFT JOIN users o ON o.id = p.owner_id
+      ORDER BY CASE sp.payment_status WHEN 'pending' THEN 0 ELSE 1 END, sp.created_at DESC, sp.id DESC
     `),
   ]);
 
   const verifications = rawVerifications.map(formatVerificationRow);
+  const enrichedPayments = payments.map(enrichPaymentRow);
 
   const stats = {
     total_users: users.length,
@@ -1871,6 +2260,7 @@ app.get('/api/admin/overview', requireRole('admin'), asyncRoute(async (req, res)
     pending_properties: properties.filter((p) => p.verification_tier === 'pending').length,
     verified_properties: properties.filter((p) => p.verification_tier === 'verified').length,
     pending_reviews: reviews.filter((r) => r.moderation_status === 'pending').length,
+    pending_payments: enrichedPayments.filter((p) => p.payment_status === 'pending').length,
     total_properties: properties.length,
     total_requests: bookings.length,
     total_reviews: reviews.length,
@@ -1887,7 +2277,7 @@ app.get('/api/admin/overview', requireRole('admin'), asyncRoute(async (req, res)
     bookings,
     users,
     reviews,
-    payments,
+    payments: enrichedPayments,
     audit_logs: getRecentAuditLogs(80),
   });
 }));

@@ -48,31 +48,58 @@ function renderNotificationsPanel(notifications, unreadCount) {
     </div>`;
 }
 
-function renderPlansPanel(plans, currentPlan, role) {
+function renderPlansPanel(plans, currentPlan, role, payments = []) {
+  const premiumPayments = (payments || []).filter((p) => p.is_premium || (p.plan_name === 'premium' && p.record_type === 'subscription'));
+  const pendingPrem = premiumPayments.find((p) => p.payment_status === 'pending');
+  const latestPrem = premiumPayments[0] || null;
+  const isPremActive = currentPlan === 'premium';
+  const premPlan = (plans || []).find((p) => p.id === 'premium');
+  const statusBanner = isPremActive
+    ? `<div class="callout callout-mint" style="margin-bottom:16px;">${Icons.shieldCheck(18)}<div><strong>Premium Side Unlocked!</strong> — Your payment was accepted by Admin and your <strong>${role === 'owner' ? 'Premium Owner' : 'Premium Tenant'}</strong> benefits are active${latestPrem && latestPrem.valid_until ? ` until <strong>${formatDate(latestPrem.valid_until)}</strong>` : ''}.</div></div>`
+    : pendingPrem
+      ? `<div class="callout callout-amber" style="margin-bottom:16px;">${Icons.lock(18)}<div><strong>Premium Payment Pending Admin Approval</strong> — Your online payment of <strong>${formatINR(pendingPrem.amount_inr)}</strong> via <strong>${esc(pendingPrem.payment_method)}</strong> (Receipt: <code>${esc(pendingPrem.receipt_number)}</code>) is awaiting Admin confirmation. Premium access stays locked until Admin accepts it.</div></div>`
+      : latestPrem && latestPrem.display_status === 'rejected'
+        ? `<div class="callout callout-crimson" style="margin-bottom:16px;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;"><div style="display:flex;gap:10px;align-items:flex-start;">${Icons.lock(18)}<div><strong>Premium Payment Rejected</strong> — ${esc(latestPrem.decision_note || 'Admin rejected your previous payment.')} Please remake your online payment to unlock Premium access.</div></div>${premPlan ? `<button type="button" class="btn btn-primary btn-sm" onclick="App.upgradePlan('premium', '${esc(premPlan.name)}', ${premPlan.price_inr})">Remake Online Payment</button>` : ''}</div>`
+        : `<div class="callout callout-crimson" style="margin-bottom:16px;">${Icons.lock(18)}<div><strong>Premium Access Locked</strong> — To unlock the Premium side, first complete a demo <strong>online payment to Admin</strong> (UPI, Card, or Net Banking). Cash is not accepted for Premium plans.</div></div>`;
+
   return `
     <div class="panel-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
         <div>
           <h2 style="margin:0;font-size:1.2rem;">${role === 'owner' ? 'Standard & Premium Plans' : 'RentTrust Premium'}</h2>
-          <p class="form-hint" style="margin:2px 0 0;">Current active plan: <strong style="color:var(--crimson-600);text-transform:uppercase;">${esc(currentPlan)}</strong>. Upgrades here record a sandbox demo transaction receipt.</p>
+          <p class="form-hint" style="margin:2px 0 0;">Current active plan: <strong style="color:var(--crimson-600);text-transform:uppercase;">${esc(currentPlan)}</strong>. Online payments go to Admin first and unlock Premium after Admin acceptance.</p>
         </div>
-        <span class="badge ${currentPlan === 'premium' ? 'badge-verified' : 'badge-neutral'}">${capFirst(currentPlan)} Active</span>
+        <span class="badge ${isPremActive ? 'badge-available' : pendingPrem ? 'badge-pending' : 'badge-neutral'}">${isPremActive ? `${Icons.crown(12)} Premium Unlocked` : pendingPrem ? 'Pending Admin' : 'Standard Active'}</span>
       </div>
+      ${statusBanner}
       <div class="plans-grid">
         ${plans.map((plan) => {
           const isCurrent = currentPlan === plan.id;
+          const isPendingThis = plan.id === 'premium' && Boolean(pendingPrem);
+          const isRejectedThis = plan.id === 'premium' && !isPremActive && !pendingPrem && latestPrem && latestPrem.display_status === 'rejected';
           return `
             <div class="plan-card ${plan.id === 'premium' ? 'featured' : ''}">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h3 style="margin:0;font-family:var(--font-display);">${esc(plan.name)}</h3>
-                ${plan.id === 'premium' ? `<span class="badge badge-crimson">${Icons.crown(12)} Recommended</span>` : ''}
+                ${plan.id === 'premium'
+                  ? `<span class="badge ${isPremActive ? 'badge-available' : 'badge-crimson'}">${isPremActive ? `${Icons.check(11)} Unlocked` : `${Icons.lock(11)} Locked`}</span>`
+                  : ''}
               </div>
               <div class="plan-price">${plan.price_inr === 0 ? 'Free' : formatINR(plan.price_inr)} <span style="font-size:0.85rem;font-weight:500;color:var(--ink-500);">/ ${esc(plan.billing_cycle)}</span></div>
               <ul class="plan-features">
                 ${plan.features.map((f) => `<li>${esc(f)}</li>`).join('')}
               </ul>
-              <button type="button" class="btn ${isCurrent ? 'btn-outline' : 'btn-primary'} btn-full" style="margin-top:auto;" ${isCurrent ? 'disabled' : ''} onclick="App.upgradePlan('${plan.id}', '${esc(plan.name)}', ${plan.price_inr})">
-                ${isCurrent ? 'Current Plan' : (plan.id === 'premium' ? 'Upgrade to Premium (Demo)' : 'Switch to Standard')}
+              ${plan.id === 'premium' && !isCurrent
+                ? `<div class="form-hint" style="margin-bottom:8px;">Online payment only (UPI / Card / Net Banking) · Approved by Admin</div>`
+                : ''}
+              <button type="button" class="btn ${isCurrent || isPendingThis ? 'btn-outline' : 'btn-primary'} btn-full" style="margin-top:auto;" ${isCurrent || isPendingThis ? 'disabled' : ''} onclick="App.upgradePlan('${plan.id}', '${esc(plan.name)}', ${plan.price_inr})">
+                ${isCurrent
+                  ? 'Current Plan'
+                  : isPendingThis
+                    ? 'Awaiting Admin Approval'
+                    : isRejectedThis
+                      ? 'Remake Online Payment'
+                      : (plan.id === 'premium' ? `Pay ${formatINR(plan.price_inr)} Online to Admin` : 'Switch to Standard')}
               </button>
             </div>`;
         }).join('')}
@@ -80,26 +107,95 @@ function renderPlansPanel(plans, currentPlan, role) {
     </div>`;
 }
 
-function renderPaymentsPanel(records) {
+function renderPaymentsPanel(records, role = 'tenant', approvedBookings = []) {
+  const payList = records || [];
+  const pendingList = payList.filter((p) => p.payment_status === 'pending');
+  const rejectedList = payList.filter((p) => (p.display_status || p.payment_status) === 'rejected');
+  const pendingCash = pendingList.find((p) => String(p.payment_method || '').toLowerCase() === 'cash');
+
   return `
+    ${pendingList.length > 0 ? `
+      <div class="callout callout-amber">
+        ${Icons.lock(18)}
+        <div>
+          <strong>Payment Pending Confirmation (${pendingList.length})</strong> —
+          ${pendingCash
+            ? 'Your Cash payment shows Pending until the Owner confirms receiving your cash. '
+            : ''}Online &amp; Cash payments stay <strong>Pending</strong> until confirmed by the Owner${role === 'tenant' ? ' (or Admin for Premium / verified properties)' : ' / Admin'}.
+        </div>
+      </div>` : ''}
+    ${rejectedList.length > 0 ? `
+      <div class="callout callout-crimson">
+        ${Icons.lock(18)}
+        <div>
+          <strong>Payment Rejected (${rejectedList.length})</strong> — One or more payments were rejected. Check the reason below and click <strong>Remake Payment</strong> to submit again.
+        </div>
+      </div>` : ''}
+    ${role === 'tenant' && approvedBookings.length > 0 ? `
+      <div class="panel-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+          <div>
+            <h2 style="margin:0;font-size:1.15rem;">Pay Property Owner (Cash or Online)</h2>
+            <p class="form-hint" style="margin:2px 0 0;">Both Cash and demo Online payments stay <strong>Pending</strong> until confirmed by the Owner (and Admin for verified properties).</p>
+          </div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Property</th><th>Owner</th><th>Rent / Deposit</th><th>Latest Payment</th><th>Action</th></tr></thead>
+          <tbody>${approvedBookings.map((b) => {
+            const lp = b.latest_payment;
+            const lpStatus = lp ? (lp.display_status || lp.payment_status) : '';
+            return `
+              <tr>
+                <td><a href="#/property/${b.property_id}" style="font-weight:700;">${esc(b.property_title)}</a>${b.verification_tier === 'verified' ? ` <span class="badge badge-available" style="font-size:0.64rem;padding:2px 6px;">${Icons.shieldCheck(10)} Verified</span>` : ''}<div class="form-hint">${esc(b.locality)}</div></td>
+                <td>${esc(b.owner_name || 'Owner')}</td>
+                <td><strong>${formatINR(b.rent_monthly)}/mo</strong><div class="form-hint">Deposit ${formatINR(b.deposit || 0)}</div></td>
+                <td>${lp
+                  ? `<span class="badge ${badgeClassForStatus(lpStatus)}">${lpStatus === 'paid' ? 'Payment Done' : formatStatusLabel(lpStatus)}</span><div class="form-hint">${formatINR(lp.amount_inr)} · ${esc(lp.payment_method)}</div>${lp.decision_note && lpStatus === 'rejected' ? `<div class="form-hint" style="color:var(--red-700);">Reason: ${esc(lp.decision_note)}</div>` : ''}`
+                  : `<span class="form-hint">No payment yet</span>`}</td>
+                <td>${lp && lp.payment_status === 'pending'
+                  ? `<span class="badge badge-pending">Waiting Confirmation</span>`
+                  : lp && lpStatus === 'rejected'
+                    ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.openPayForBooking(${b.id}, true)">Remake Payment</button>`
+                    : `<button type="button" class="btn btn-primary btn-sm" onclick="App.openPayForBooking(${b.id}, false)">Pay Owner</button>`}</td>
+              </tr>`;
+          }).join('')}</tbody>
+        </table></div>
+      </div>` : ''}
     <div class="panel-card">
-      <h2 style="margin:0 0 6px;font-size:1.15rem;">Payments &amp; Receipts (${records.length})</h2>
-      <p class="form-hint" style="margin:0 0 14px;">Recorded subscription and transaction history.</p>
-      ${records.length > 0 ? `
+      <h2 style="margin:0 0 6px;font-size:1.15rem;">${role === 'owner' ? 'My Subscription &amp; Admin Payments' : 'Payment History &amp; Receipts'} (${payList.length})</h2>
+      <p class="form-hint" style="margin:0 0 14px;">Track pending, accepted (Payment Done), and rejected transactions.</p>
+      ${payList.length > 0 ? `
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Receipt</th><th>Description</th><th>Amount</th><th>Method</th><th>Status</th><th>Date</th><th>Action</th></tr></thead>
+            <thead><tr><th>Receipt &amp; Type</th><th>Description</th><th>Amount</th><th>Method</th><th>Status</th><th>Date</th><th>Action</th></tr></thead>
             <tbody>
-              ${records.map((p) => `
-                <tr>
-                  <td><strong>${esc(p.receipt_number || '—')}</strong><div class="form-hint">${esc(p.transaction_ref || '')}</div></td>
-                  <td>${esc(p.description || p.plan_name)}</td>
-                  <td><strong>${formatINR(p.amount_inr)}</strong></td>
-                  <td>${esc(p.payment_method || '—')}</td>
-                  <td><span class="badge ${badgeClassForStatus(p.payment_status)}">${formatStatusLabel(p.payment_status)}</span></td>
-                  <td class="form-hint" style="white-space:nowrap;">${formatDate(p.created_at)}</td>
-                  <td><button type="button" class="btn btn-outline btn-sm" onclick='App.openReceiptModal(${JSON.stringify(p).replace(/'/g, "&#39;")})'>Receipt</button></td>
-                </tr>`).join('')}
+              ${payList.map((p) => {
+                const st = p.display_status || p.payment_status;
+                const typeBadge = p.is_premium
+                  ? '<span class="badge badge-crimson" style="font-size:0.64rem;padding:2px 6px;">Premium → Admin</span>'
+                  : p.is_verified_property
+                    ? '<span class="badge badge-available" style="font-size:0.64rem;padding:2px 6px;">Verified Property</span>'
+                    : p.is_booking_payment
+                      ? '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Tenant → Owner</span>'
+                      : '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Plan</span>';
+                return `
+                  <tr>
+                    <td>${typeBadge}<div><strong>${esc(p.receipt_number || '—')}</strong></div><div class="form-hint">${esc(p.transaction_ref || '')}</div></td>
+                    <td>${esc(p.description_clean || p.description || p.plan_name)}${p.decision_note ? `<div class="form-hint" style="${st === 'rejected' ? 'color:var(--red-700);' : ''}">Note: ${esc(p.decision_note)}</div>` : ''}</td>
+                    <td><strong>${formatINR(p.amount_inr)}</strong></td>
+                    <td>${esc(p.payment_method || '—')}</td>
+                    <td><span class="badge ${badgeClassForStatus(st)}">${st === 'paid' ? 'Payment Done' : st === 'pending' ? 'Pending' : formatStatusLabel(st)}</span>${st === 'pending' ? `<div class="form-hint">${p.is_premium ? 'Awaiting Admin' : 'Awaiting Owner'}</div>` : ''}</td>
+                    <td class="form-hint" style="white-space:nowrap;">${formatDate(p.created_at)}</td>
+                    <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
+                      <button type="button" class="btn btn-outline btn-sm" onclick="App.openReceiptModalById(${p.id})">Receipt</button>
+                      ${st === 'rejected' && p.is_booking_payment && role === 'tenant'
+                        ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.openPayForBooking(${p.booking_id}, true)">Remake</button>`
+                        : st === 'rejected' && p.is_premium
+                          ? `<a href="${role === 'owner' ? '#/owner/premium' : '#/dashboard/premium'}" class="btn btn-primary btn-sm">Remake</a>`
+                          : ''}
+                    </div></td>
+                  </tr>`;
+              }).join('')}
             </tbody>
           </table>
         </div>` : `<p class="section-sub">No payment records yet.</p>`}
@@ -298,9 +394,13 @@ Pages.dashboard = async function (section = 'verification') {
 
   const data = await API.get('/api/tenant/dashboard');
   App.user = data.user;
+  App.tenantBookings = data.bookings || [];
+  App.paymentLookup = {};
+  (data.payments || []).forEach((p) => { App.paymentLookup[p.id] = p; });
   const u = data.user;
   const active = section || 'bookings';
   const unread = data.unread_notifications || 0;
+  const tenantPendingOrRejected = (data.payments || []).filter((p) => p.payment_status === 'pending' || (p.display_status || p.payment_status) === 'rejected').length;
   App.unreadNotifications = unread;
 
   const navItems = [
@@ -311,7 +411,7 @@ Pages.dashboard = async function (section = 'verification') {
     ['reviews', 'Reviews & Ratings', Icons.star(14), '#/dashboard/reviews', 0],
     ['favourites', 'Favourites', Icons.heart(false, 15), '#/dashboard/favourites', 0],
     ['premium', 'Premium', Icons.crown(15), '#/dashboard/premium', 0],
-    ['payments', 'Payments', Icons.creditCard(15), '#/dashboard/payments', 0],
+    ['payments', 'Payments', Icons.creditCard(15), '#/dashboard/payments', tenantPendingOrRejected],
     ['verification', 'My Profile & Verification', Icons.shieldCheck(15), '#/dashboard/verification', 0],
     ['settings', 'Settings', Icons.settings(15), '#/dashboard/settings', 0],
   ];
@@ -333,21 +433,35 @@ Pages.dashboard = async function (section = 'verification') {
         </div>
         ${reqs.length > 0 ? `
           <div class="table-wrap"><table>
-            <thead><tr><th>Property</th><th>Type &amp; Move-in</th><th>Status</th><th>Owner Contact</th><th>Action</th></tr></thead>
-            <tbody>${reqs.map((r) => `
+            <thead><tr><th>Property</th><th>Type &amp; Move-in</th><th>Booking Status</th><th>Payment</th><th>Owner Contact</th><th>Action</th></tr></thead>
+            <tbody>${reqs.map((r) => {
+              const lp = r.latest_payment;
+              const lpSt = lp ? (lp.display_status || lp.payment_status) : '';
+              return `
               <tr>
-                <td><a href="#/property/${r.property_id}" style="font-weight:700;">${esc(r.property_title)}</a><div class="form-hint">${esc(r.locality)} · ${esc(r.property_type)} · ${formatINR(r.rent_monthly)}/mo</div></td>
+                <td><a href="#/property/${r.property_id}" style="font-weight:700;">${esc(r.property_title)}</a>${r.verification_tier === 'verified' ? ` <span class="badge badge-available" style="font-size:0.62rem;padding:1px 5px;">${Icons.shieldCheck(9)} Verified</span>` : ''}<div class="form-hint">${esc(r.locality)} · ${esc(r.property_type)} · ${formatINR(r.rent_monthly)}/mo</div></td>
                 <td>${capFirst(r.request_type)}<div class="form-hint">${esc(r.move_in_date || 'Flexible')} · ${r.duration_months} mo</div></td>
                 <td><span class="badge ${badgeClassForStatus(r.status)}">${formatStatusLabel(r.status)}</span>${r.owner_note ? `<div class="form-hint">${esc(r.owner_note)}</div>` : ''}</td>
+                <td>${r.status !== 'approved'
+                  ? `<span class="form-hint">—</span>`
+                  : lp
+                    ? `<span class="badge ${badgeClassForStatus(lpSt)}">${lpSt === 'paid' ? 'Payment Done' : formatStatusLabel(lpSt)}</span><div class="form-hint">${formatINR(lp.amount_inr)} · ${esc(lp.payment_method)}</div>${lpSt === 'pending' ? `<div class="form-hint">Waiting owner confirm</div>` : lpSt === 'rejected' && lp.decision_note ? `<div class="form-hint" style="color:var(--red-700);">${esc(lp.decision_note)}</div>` : ''}`
+                    : `<span class="form-hint">Not paid yet</span>`}</td>
                 <td>${r.owner_contact.unlocked ? `<strong>${esc(r.owner_name)}</strong><div class="form-hint">${esc(r.owner_contact.phone)}</div>` : `<span class="form-hint">${Icons.lock(12)} On approval</span>`}</td>
-                <td>
+                <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
                   ${r.status === 'pending'
                     ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.cancelRequest(${r.id})">Cancel</button>`
-                    : r.status === 'approved' && !r.review_id
-                      ? `<a href="#/dashboard/reviews" class="btn btn-mint btn-sm">Write review</a>`
+                    : r.status === 'approved'
+                      ? `${lp && lp.payment_status === 'pending'
+                          ? `<a href="#/dashboard/payments" class="btn btn-outline btn-sm">Payment Pending</a>`
+                          : lp && lpSt === 'rejected'
+                            ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.openPayForBooking(${r.id}, true)">Remake Payment</button>`
+                            : `<button type="button" class="btn btn-primary btn-sm" onclick="App.openPayForBooking(${r.id}, false)">Pay Owner</button>`}
+                         ${!r.review_id ? `<a href="#/dashboard/reviews" class="btn btn-mint btn-sm">Review</a>` : ''}`
                       : `<a href="#/property/${r.property_id}" class="btn btn-outline btn-sm">Open</a>`}
-                </td>
-              </tr>`).join('')}</tbody>
+                </div></td>
+              </tr>`;
+            }).join('')}</tbody>
           </table></div>` : `<div class="empty-state">No bookings yet. <a href="#/browse" style="color:var(--crimson-600);font-weight:700;">Browse homes in Pune</a>.</div>`}
       </div>`;
   } else if (active === 'notifications') {
@@ -486,9 +600,9 @@ Pages.dashboard = async function (section = 'verification') {
           : `<div class="empty-state">Click the heart icon on any property to save it here. <a href="#/browse" style="color:var(--crimson-600);font-weight:700;">Browse homes</a></div>`}
       </div>`;
   } else if (active === 'premium') {
-    bodyHtml = renderPlansPanel(data.plans || [], u.subscription_plan || 'standard', 'tenant');
+    bodyHtml = renderPlansPanel(data.plans || [], u.subscription_plan || 'standard', 'tenant', data.payments || []);
   } else if (active === 'payments') {
-    bodyHtml = renderPaymentsPanel(data.payments || []);
+    bodyHtml = renderPaymentsPanel(data.payments || [], 'tenant', (data.bookings || []).filter((b) => b.status === 'approved'));
   } else if (active === 'settings') {
     bodyHtml = renderSettingsFullPanel(u);
   } else {
@@ -600,9 +714,13 @@ Pages.owner = async function (section = 'dashboard') {
   const data = await API.get('/api/owner/dashboard');
   App.user = data.user;
   App.ownerProperties = data.properties || [];
+  App.paymentLookup = {};
+  (data.payments || []).forEach((p) => { App.paymentLookup[p.id] = p; });
+  (data.incoming_payments || []).forEach((p) => { App.paymentLookup[p.id] = p; });
   const u = data.user;
   const active = section || 'dashboard';
   const unread = data.unread_notifications || 0;
+  const pendingIncomingPay = (data.incoming_payments || []).filter((p) => p.payment_status === 'pending').length;
   App.unreadNotifications = unread;
 
   const navItems = [
@@ -614,7 +732,7 @@ Pages.owner = async function (section = 'dashboard') {
     ['notifications', 'Notifications', Icons.bell(15), '#/owner/notifications', unread],
     ['reviews', 'Reviews & Ratings', Icons.star(14), '#/owner/reviews', 0],
     ['premium', 'Standard & Premium', Icons.crown(15), '#/owner/premium', 0],
-    ['payments', 'Payments', Icons.creditCard(15), '#/owner/payments', 0],
+    ['payments', 'Payments', Icons.creditCard(15), '#/owner/payments', pendingIncomingPay],
     ['verification', 'My Profile & Verification', Icons.shieldCheck(15), '#/owner/verification', 0],
     ['settings', 'Settings', Icons.settings(15), '#/owner/settings', 0],
   ];
@@ -747,9 +865,40 @@ Pages.owner = async function (section = 'dashboard') {
           </table></div>` : `<p class="section-sub">No reviews on your properties yet.</p>`}
       </div>`;
   } else if (active === 'premium') {
-    bodyHtml = renderPlansPanel(data.plans || [], u.subscription_plan || 'standard', 'owner');
+    bodyHtml = renderPlansPanel(data.plans || [], u.subscription_plan || 'standard', 'owner', data.payments || []);
   } else if (active === 'payments') {
-    bodyHtml = renderPaymentsPanel(data.payments || []);
+    const incoming = data.incoming_payments || [];
+    bodyHtml = `
+      <div class="panel-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+          <div>
+            <h2 style="margin:0;font-size:1.15rem;">Incoming Tenant Payments (${incoming.length})</h2>
+            <p class="form-hint" style="margin:2px 0 0;">Review Cash &amp; Online payments from tenants. Accepting marks <strong>Payment Done</strong>; rejecting lets the tenant remake the payment.</p>
+          </div>
+          ${pendingIncomingPay > 0 ? `<span class="badge badge-pending">${pendingIncomingPay} Pending</span>` : ''}
+        </div>
+        ${incoming.length > 0 ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Tenant</th><th>Property</th><th>Amount &amp; Method</th><th>Status</th><th>Decision</th></tr></thead>
+            <tbody>${incoming.map((p) => {
+              const st = p.display_status || p.payment_status;
+              return `
+                <tr>
+                  <td><strong>${esc(p.tenant_name)}</strong><div class="form-hint">${esc(p.tenant_phone || p.tenant_email)}</div></td>
+                  <td><strong>${esc(p.property_title)}</strong>${p.is_verified_property ? ` <span class="badge badge-available" style="font-size:0.62rem;padding:1px 5px;">${Icons.shieldCheck(9)} Verified</span>` : ''}<div class="form-hint">${esc(p.receipt_number)}</div></td>
+                  <td><strong>${formatINR(p.amount_inr)}</strong><div class="form-hint">${esc(p.payment_method)}</div></td>
+                  <td><span class="badge ${badgeClassForStatus(st)}">${st === 'paid' ? 'Payment Done' : formatStatusLabel(st)}</span>${p.decision_note ? `<div class="form-hint" style="${st === 'rejected' ? 'color:var(--red-700);' : ''}">${esc(p.decision_note)}</div>` : ''}</td>
+                  <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    ${p.payment_status === 'pending'
+                      ? `<button type="button" class="btn btn-mint btn-sm" onclick="App.decideOwnerPayment(${p.id}, 'accept')">Accept Payment</button>
+                         <button type="button" class="btn btn-danger btn-sm" onclick="App.decideOwnerPayment(${p.id}, 'reject')">Reject Payment</button>`
+                      : `<button type="button" class="btn btn-outline btn-sm" onclick="App.openReceiptModalById(${p.id})">Receipt</button>`}
+                  </div></td>
+                </tr>`;
+            }).join('')}</tbody>
+          </table></div>` : `<p class="section-sub">No tenant payments received yet.</p>`}
+      </div>
+      ${renderPaymentsPanel(data.payments || [], 'owner')}`;
   } else if (active === 'settings') {
     bodyHtml = renderSettingsFullPanel(u);
   } else if (active === 'verification') {
@@ -880,9 +1029,19 @@ Pages.admin = async function () {
   const activeTab = App.adminTab || 'tenant-verifs';
   const docFilter = App.adminDocFilter || 'all';
   const propFilter = App.adminPropFilter || 'all';
+  const payFilter = App.adminPayFilter || 'all';
+  App.paymentLookup = {};
+  (payments || []).forEach((p) => { App.paymentLookup[p.id] = p; });
 
   const filterList = (list) => (docFilter === 'all' ? list : list.filter((d) => d.status === docFilter));
   const filteredProps = propFilter === 'all' ? properties : properties.filter((p) => p.verification_tier === propFilter);
+  const filteredPayments = (payments || []).filter((p) => {
+    if (payFilter === 'pending') return p.payment_status === 'pending';
+    if (payFilter === 'premium') return p.is_premium;
+    if (payFilter === 'booking') return p.is_booking_payment;
+    if (payFilter === 'verified_property') return p.is_verified_property;
+    return true;
+  });
 
   const renderVerifTable = (rows) => `
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
@@ -942,7 +1101,7 @@ Pages.admin = async function () {
           <div class="stat-card"><div class="stat-label">Pending Tenant KYC</div><div class="stat-value" style="color:${stats.pending_tenant_verifications ? 'var(--amber-700)' : 'var(--ink-950)'};">${stats.pending_tenant_verifications}</div></div>
           <div class="stat-card"><div class="stat-label">Pending Owner Docs</div><div class="stat-value" style="color:${stats.pending_owner_verifications ? 'var(--amber-700)' : 'var(--ink-950)'};">${stats.pending_owner_verifications}</div></div>
           <div class="stat-card"><div class="stat-label">Pending Properties</div><div class="stat-value">${stats.pending_properties}</div></div>
-          <div class="stat-card"><div class="stat-label">Pending Reviews / Proofs</div><div class="stat-value">${stats.pending_reviews} / ${stats.pending_proofs}</div></div>
+          <div class="stat-card"><div class="stat-label">Pending Payments</div><div class="stat-value" style="color:${stats.pending_payments ? 'var(--amber-700)' : 'var(--ink-950)'};">${stats.pending_payments || 0}</div></div>
         </div>
 
         <div class="tabs">
@@ -952,7 +1111,7 @@ Pages.admin = async function () {
           <button type="button" class="tab-btn ${activeTab === 'props' ? 'active' : ''}" onclick="App.setAdminTab('props')">Properties (${properties.length})</button>
           <button type="button" class="tab-btn ${activeTab === 'reviews' ? 'active' : ''}" onclick="App.setAdminTab('reviews')">Reviews (${reviews.length})</button>
           <button type="button" class="tab-btn ${activeTab === 'bookings' ? 'active' : ''}" onclick="App.setAdminTab('bookings')">Bookings (${bookings.length})</button>
-          <button type="button" class="tab-btn ${activeTab === 'payments' ? 'active' : ''}" onclick="App.setAdminTab('payments')">Payments (${payments.length})</button>
+          <button type="button" class="tab-btn ${activeTab === 'payments' ? 'active' : ''}" onclick="App.setAdminTab('payments')">Payments (${stats.pending_payments ? `${stats.pending_payments} pending / ` : ''}${payments.length})</button>
           <button type="button" class="tab-btn ${activeTab === 'users' ? 'active' : ''}" onclick="App.setAdminTab('users')">Users (${users.length})</button>
           <button type="button" class="tab-btn ${activeTab === 'audit' ? 'active' : ''}" onclick="App.setAdminTab('audit')">Audit Log (${logs.length})</button>
         </div>
@@ -1030,17 +1189,45 @@ Pages.admin = async function () {
           </table></div>` : ''}
 
         ${activeTab === 'payments' ? `
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+            ${[
+              ['all', 'All'],
+              ['pending', 'Pending'],
+              ['premium', 'Premium → Admin'],
+              ['booking', 'Tenant → Owner'],
+              ['verified_property', 'Verified Property'],
+            ].map(([val, lbl]) => `<button type="button" class="filter-pill ${payFilter === val ? 'active' : ''}" onclick="App.setAdminFilter('payments', '${val}')">${lbl}</button>`).join('')}
+          </div>
           <div class="table-wrap"><table>
-            <thead><tr><th>User</th><th>Receipt</th><th>Plan</th><th>Amount</th><th>Status</th><th>Date</th></tr></thead>
-            <tbody>${payments.map((p) => `
-              <tr>
-                <td><strong>${esc(p.user_name)}</strong><div class="form-hint">${esc(p.user_email)} · ${capFirst(p.user_role)}</div></td>
-                <td>${esc(p.receipt_number)}<div class="form-hint">${esc(p.transaction_ref)}</div></td>
-                <td>${capFirst(p.plan_name)}</td>
-                <td><strong>${formatINR(p.amount_inr)}</strong></td>
-                <td><span class="badge ${badgeClassForStatus(p.payment_status)}">${formatStatusLabel(p.payment_status)}</span></td>
-                <td class="form-hint">${formatDate(p.created_at)}</td>
-              </tr>`).join('')}</tbody>
+            <thead><tr><th>Payer &amp; Recipient</th><th>Type &amp; Receipt</th><th>Amount &amp; Method</th><th>Status</th><th>Date</th><th>Admin Decision</th></tr></thead>
+            <tbody>${filteredPayments.length > 0 ? filteredPayments.map((p) => {
+              const st = p.display_status || p.payment_status;
+              const typeBadge = p.is_premium
+                ? '<span class="badge badge-crimson" style="font-size:0.64rem;padding:2px 6px;">Premium → Admin</span>'
+                : p.is_verified_property
+                  ? '<span class="badge badge-available" style="font-size:0.64rem;padding:2px 6px;">Verified Property</span>'
+                  : p.is_booking_payment
+                    ? '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Tenant → Owner</span>'
+                    : '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Plan</span>';
+              return `
+                <tr>
+                  <td>
+                    <strong>${esc(p.user_name)}</strong> <span class="form-hint">(${capFirst(p.user_role)})</span>
+                    <div class="form-hint">${esc(p.user_email)}</div>
+                    <div class="form-hint">To: <strong>${p.is_premium ? 'Admin (RentTrust)' : esc(p.owner_name || 'Owner')}</strong>${p.property_title ? ` · ${esc(p.property_title)}` : ''}</div>
+                  </td>
+                  <td>${typeBadge}<div><strong>${esc(p.receipt_number)}</strong></div><div class="form-hint">${esc(p.transaction_ref)}</div></td>
+                  <td><strong>${formatINR(p.amount_inr)}</strong><div class="form-hint">${esc(p.payment_method || '—')}</div></td>
+                  <td><span class="badge ${badgeClassForStatus(st)}">${st === 'paid' ? 'Payment Done' : formatStatusLabel(st)}</span>${p.decision_note ? `<div class="form-hint" style="${st === 'rejected' ? 'color:var(--red-700);' : ''}">${esc(p.decision_note)}</div>` : ''}</td>
+                  <td class="form-hint" style="white-space:nowrap;">${formatDate(p.created_at)}</td>
+                  <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    ${p.payment_status === 'pending'
+                      ? `<button type="button" class="btn btn-mint btn-sm" onclick="App.decideAdminPayment(${p.id}, 'accept')">Accept Payment</button>
+                         <button type="button" class="btn btn-danger btn-sm" onclick="App.decideAdminPayment(${p.id}, 'reject')">Reject Payment</button>`
+                      : `<button type="button" class="btn btn-outline btn-sm" onclick="App.openReceiptModalById(${p.id})">Receipt</button>`}
+                  </div></td>
+                </tr>`;
+            }).join('') : `<tr><td colspan="6" style="text-align:center;color:var(--ink-500);padding:26px;">No payments match this filter.</td></tr>`}</tbody>
           </table></div>` : ''}
 
         ${activeTab === 'users' ? `

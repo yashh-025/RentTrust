@@ -1832,6 +1832,58 @@ tr:last-child td {
   color: var(--ink-500);
 }
 
+/* Payment Checkout Modal */
+.pay-method-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pay-method-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.pay-method-card {
+  appearance: none;
+  border: 1.5px solid var(--line-200);
+  background: var(--surface-0);
+  color: var(--ink-800);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.pay-method-card strong {
+  font-size: 0.86rem;
+}
+
+.pay-method-card span {
+  font-size: 0.73rem;
+  color: var(--ink-500);
+}
+
+.pay-method-card:hover {
+  border-color: var(--crimson-600);
+  background: #fff5f6;
+}
+
+.pay-method-card.active {
+  border-color: var(--crimson-600);
+  background: #fff1f2;
+  color: var(--ink-950);
+}
+
+@media (max-width: 560px) {
+  .pay-method-grid.cols-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 960px) {
   .dash-shell {
     grid-template-columns: 1fr;

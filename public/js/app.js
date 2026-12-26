@@ -5,7 +5,10 @@ const App = {
   adminTab: 'tenant-verifs',
   adminDocFilter: 'all',
   adminPropFilter: 'all',
+  adminPayFilter: 'all',
   ownerProperties: [],
+  tenantBookings: [],
+  paymentLookup: {},
   mobileOpen: false,
   demoMode: window.RENTTRUST_DEMO_MODE !== false,
   verificationToken: '',
@@ -627,17 +630,274 @@ const App = {
   },
 
   async upgradePlan(planId, planName, price) {
-    if (!confirm(`Confirm switch to ${planName} (₹${price}/month — recorded demo transaction)?`)) return;
-    try {
-      const res = await API.post('/api/subscriptions/upgrade', { plan_name: planId, payment_method: 'UPI (Sandbox Demo)' });
-      this.user = res.user;
-      toast(`Switched to ${planName}! Receipt: ${res.record.receipt_number}`, 'success');
-      await this.refreshSession();
-      await this.render();
-    } catch (err) { toast(err.message, 'error'); }
+    if (planId === 'standard') {
+      if (!confirm(`Switch back to ${planName} (Free plan)?`)) return;
+      try {
+        const res = await API.post('/api/subscriptions/upgrade', { plan_name: 'standard' });
+        this.user = res.user;
+        toast(res.message || `Switched to ${planName}.`, 'success');
+        await this.refreshSession();
+        await this.render();
+      } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
+    this.openPremiumPaymentModal(planName, price);
+  },
+
+  openPremiumPaymentModal(planName, price) {
+    let method = 'Online - UPI';
+    const renderCheckout = () => {
+      openModal(`
+        <div class="decision-modal-head">
+          <span class="badge badge-crimson">Online Payment Only · To Admin</span>
+          <h2>Pay for ${esc(planName)}</h2>
+          <p>Complete a demo online payment of <strong>${formatINR(price)}</strong> to Admin. Premium access unlocks only after Admin accepts this payment.</p>
+        </div>
+        <div class="callout callout-amber" style="margin-bottom:12px;font-size:0.82rem;">
+          ${Icons.lock(15)}<span><strong>Sandbox / Fake Payment Mode:</strong> No real money is charged. Cash is not accepted for Premium plans.</span>
+        </div>
+        <form id="premium-pay-form" style="display:flex;flex-direction:column;gap:12px;">
+          <div id="prem-pay-error" class="form-error hidden"></div>
+          <div>
+            <div class="decision-presets-label">Select Online Method</div>
+            <div class="pay-method-grid cols-3" id="prem-method-grid">
+              <button type="button" class="pay-method-card ${method === 'Online - UPI' ? 'active' : ''}" data-method="Online - UPI"><strong>UPI</strong><span>GPay / PhonePe / Paytm</span></button>
+              <button type="button" class="pay-method-card ${method === 'Online - Card' ? 'active' : ''}" data-method="Online - Card"><strong>Card</strong><span>Debit / Credit Card</span></button>
+              <button type="button" class="pay-method-card ${method === 'Online - Net Banking' ? 'active' : ''}" data-method="Online - Net Banking"><strong>Net Banking</strong><span>All major banks</span></button>
+            </div>
+          </div>
+          ${method === 'Online - UPI' ? `
+            <div class="field"><label for="prem-detail">Demo UPI ID *</label><input id="prem-detail" name="payment_detail" class="input" value="demo@upi" placeholder="yourname@upi" required /></div>` : method === 'Online - Card' ? `
+            <div class="field"><label for="prem-detail">Demo Card Number (test digits only) *</label><input id="prem-detail" name="payment_detail" class="input" inputmode="numeric" value="4242 4242 4242 4242" maxlength="19" placeholder="4242 4242 4242 4242" required /></div>
+            <div class="form-grid-2">
+              <div class="field"><label>Expiry (MM/YY)</label><input class="input" value="12/30" maxlength="5" /></div>
+              <div class="field"><label>CVV (demo)</label><input class="input" value="123" maxlength="4" /></div>
+            </div>
+            <div class="form-hint">We never store your full card number or CVV — only the last 4 digits are recorded.</div>` : `
+            <div class="field"><label for="prem-detail">Select Bank (Demo) *</label>
+              <select id="prem-detail" name="payment_detail" class="select">
+                <option>State Bank of India (SBI)</option>
+                <option>HDFC Bank</option>
+                <option>ICICI Bank</option>
+                <option>Axis Bank</option>
+                <option>Kotak Mahindra Bank</option>
+              </select>
+            </div>`}
+          <div class="decision-actions">
+            <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
+            <button type="submit" id="prem-pay-btn" class="btn btn-primary">Pay ${formatINR(price)} Online to Admin</button>
+          </div>
+        </form>
+      `);
+      document.getElementById('prem-method-grid').querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => { method = btn.dataset.method; renderCheckout(); });
+      });
+      document.getElementById('premium-pay-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const errBox = document.getElementById('prem-pay-error');
+        const btn = document.getElementById('prem-pay-btn');
+        errBox.classList.add('hidden');
+        btn.disabled = true;
+        btn.textContent = 'Submitting...';
+        try {
+          const res = await API.post('/api/subscriptions/upgrade', {
+            plan_name: 'premium',
+            payment_method: method,
+            payment_detail: fd.get('payment_detail'),
+          });
+          closeModal();
+          toast(res.message, 'success');
+          await this.refreshSession();
+          await this.render();
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.classList.remove('hidden');
+          btn.disabled = false;
+          btn.textContent = `Pay ${formatINR(price)} Online to Admin`;
+        }
+      });
+    };
+    renderCheckout();
+  },
+
+  openPayForBooking(bookingId, isRemake = false) {
+    const b = (this.tenantBookings || []).find((row) => row.id === Number(bookingId));
+    if (!b) { toast('Booking details not found. Please refresh.', 'error'); return; }
+    let method = 'Cash';
+    let purpose = 'Rent';
+    let amount = Number(b.rent_monthly || 10000);
+    const isVerifiedProp = b.verification_tier === 'verified';
+
+    const renderPay = () => {
+      const isCash = method === 'Cash';
+      openModal(`
+        <div class="decision-modal-head">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="badge ${isRemake ? 'badge-unavailable' : 'badge-neutral'}">${isRemake ? 'Remake Payment' : 'Pay Owner'}</span>
+            ${isVerifiedProp ? `<span class="badge badge-available">${Icons.shieldCheck(11)} Verified Property</span>` : ''}
+          </div>
+          <h2>${esc(b.property_title)}</h2>
+          <p>Pay <strong>${esc(b.owner_name || 'Property Owner')}</strong> using Cash or Online (demo). Status stays <strong>Pending</strong> until confirmed.</p>
+        </div>
+        <form id="booking-pay-form" style="display:flex;flex-direction:column;gap:12px;">
+          <div id="bk-pay-error" class="form-error hidden"></div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="bk-purpose">Payment For</label>
+              <select id="bk-purpose" name="purpose" class="select">
+                <option value="Rent" ${purpose === 'Rent' ? 'selected' : ''}>Monthly Rent (${formatINR(b.rent_monthly)})</option>
+                <option value="Security Deposit" ${purpose === 'Security Deposit' ? 'selected' : ''}>Security Deposit (${formatINR(b.deposit || b.rent_monthly)})</option>
+                <option value="Rent + Deposit" ${purpose === 'Rent + Deposit' ? 'selected' : ''}>Rent + Deposit (${formatINR(Number(b.rent_monthly || 0) + Number(b.deposit || 0))})</option>
+                <option value="Booking Advance" ${purpose === 'Booking Advance' ? 'selected' : ''}>Booking Advance</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="bk-amount">Amount (₹) *</label>
+              <input id="bk-amount" name="amount_inr" type="number" min="100" max="1000000" class="input" value="${esc(amount)}" required />
+            </div>
+          </div>
+          <div>
+            <div class="decision-presets-label">Payment Method (Cash or Online)</div>
+            <div class="pay-method-grid" id="bk-method-grid">
+              <button type="button" class="pay-method-card ${method === 'Cash' ? 'active' : ''}" data-method="Cash"><strong>Cash</strong><span>Pay owner in person</span></button>
+              <button type="button" class="pay-method-card ${method === 'Online - UPI' ? 'active' : ''}" data-method="Online - UPI"><strong>Online · UPI</strong><span>Demo UPI checkout</span></button>
+              <button type="button" class="pay-method-card ${method === 'Online - Card' ? 'active' : ''}" data-method="Online - Card"><strong>Online · Card</strong><span>Demo debit/credit card</span></button>
+              <button type="button" class="pay-method-card ${method === 'Online - Net Banking' ? 'active' : ''}" data-method="Online - Net Banking"><strong>Online · Net Banking</strong><span>Demo bank transfer</span></button>
+            </div>
+          </div>
+          ${isCash ? `
+            <div class="callout callout-amber" style="font-size:0.82rem;">
+              ${Icons.clock ? Icons.clock(15) : Icons.lock(15)}<span><strong>Cash Payment Pending Notice:</strong> After submitting, your payment stays <strong>Pending</strong> until the Owner${isVerifiedProp ? ' (or Admin for this verified property)' : ''} confirms receiving your cash.</span>
+            </div>
+            <div class="field"><label for="bk-detail">Cash handover note <span class="form-hint">(optional)</span></label><input id="bk-detail" name="payment_detail" class="input" placeholder="e.g., Handed over at property on Saturday evening" maxlength="60" /></div>` : `
+            <div class="callout callout-mint" style="font-size:0.82rem;">
+              ${Icons.shieldCheck(15)}<span><strong>Demo Online Payment:</strong> No real money is charged. Payment stays <strong>Pending</strong> until the Owner${isVerifiedProp ? ' (or Admin for this verified property)' : ''} accepts it.</span>
+            </div>
+            ${method === 'Online - UPI' ? `
+              <div class="field"><label for="bk-detail">Demo UPI ID *</label><input id="bk-detail" name="payment_detail" class="input" value="tenant@upi" placeholder="yourname@upi" required /></div>` : method === 'Online - Card' ? `
+              <div class="field"><label for="bk-detail">Demo Card Number (test digits only) *</label><input id="bk-detail" name="payment_detail" class="input" inputmode="numeric" value="4242 4242 4242 4242" maxlength="19" required /></div>
+              <div class="form-hint">Only the last 4 digits are saved.</div>` : `
+              <div class="field"><label for="bk-detail">Select Bank (Demo) *</label>
+                <select id="bk-detail" name="payment_detail" class="select">
+                  <option>State Bank of India (SBI)</option>
+                  <option>HDFC Bank</option>
+                  <option>ICICI Bank</option>
+                  <option>Axis Bank</option>
+                  <option>Kotak Mahindra Bank</option>
+                </select>
+              </div>`}`}
+          <div class="decision-actions">
+            <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
+            <button type="submit" id="bk-pay-btn" class="btn btn-primary">${isRemake ? 'Remake Payment' : isCash ? 'Submit Cash Payment' : 'Pay Online (Demo)'}</button>
+          </div>
+        </form>
+      `);
+      document.getElementById('bk-purpose').addEventListener('change', (e) => {
+        purpose = e.target.value;
+        if (purpose === 'Rent') amount = Number(b.rent_monthly || 10000);
+        else if (purpose === 'Security Deposit') amount = Number(b.deposit || b.rent_monthly || 10000);
+        else if (purpose === 'Rent + Deposit') amount = Number(b.rent_monthly || 0) + Number(b.deposit || 0);
+        document.getElementById('bk-amount').value = amount;
+      });
+      document.getElementById('bk-amount').addEventListener('input', (e) => { amount = e.target.value; });
+      document.getElementById('bk-method-grid').querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => { method = btn.dataset.method; renderPay(); });
+      });
+      document.getElementById('booking-pay-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const errBox = document.getElementById('bk-pay-error');
+        const btn = document.getElementById('bk-pay-btn');
+        errBox.classList.add('hidden');
+        btn.disabled = true;
+        btn.textContent = 'Submitting...';
+        try {
+          const res = await API.post(`/api/tenant/bookings/${b.id}/pay`, {
+            purpose: fd.get('purpose'),
+            amount_inr: Number(fd.get('amount_inr')),
+            payment_method: method,
+            payment_detail: fd.get('payment_detail') || '',
+          });
+          closeModal();
+          toast(res.message, 'success');
+          await this.refreshSession();
+          await this.render();
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.classList.remove('hidden');
+          btn.disabled = false;
+          btn.textContent = isRemake ? 'Remake Payment' : isCash ? 'Submit Cash Payment' : 'Pay Online (Demo)';
+        }
+      });
+    };
+    renderPay();
+  },
+
+  decideOwnerPayment(paymentId, decision) {
+    const isAccept = decision === 'accept';
+    this.openDecisionModal({
+      title: isAccept ? 'Accept Tenant Payment' : 'Reject Tenant Payment',
+      subtitle: isAccept
+        ? 'Confirm you received this Cash or Online payment. The tenant will see "Payment Done" and receive a notification.'
+        : 'Tell the tenant why this payment was rejected. They will be notified and can remake the payment.',
+      badgeText: isAccept ? 'Accept Payment' : 'Reject Payment',
+      badgeClass: isAccept ? 'badge-available' : 'badge-unavailable',
+      label: isAccept ? 'Confirmation note' : 'Rejection reason',
+      placeholder: isAccept ? 'Payment received and confirmed.' : 'Explain why payment could not be confirmed...',
+      defaultValue: isAccept ? 'Payment received and confirmed.' : '',
+      required: !isAccept,
+      requiredError: 'Please provide a reason for rejecting this payment.',
+      submitLabel: isAccept ? 'Accept Payment' : 'Reject Payment',
+      submitClass: isAccept ? 'btn-mint' : 'btn-danger',
+      presets: isAccept
+        ? ['Payment received and confirmed.', 'Cash received in full.']
+        : ['Cash not received yet.', 'Transaction reference did not match.', 'Incorrect payment amount sent.'],
+      onSubmit: async (note) => {
+        await API.patch(`/api/owner/payments/${paymentId}/decision`, { decision, note });
+        toast(isAccept ? 'Payment accepted — marked Paid!' : 'Payment rejected — tenant can remake it.', 'success');
+        await this.refreshSession();
+        await this.render();
+      },
+    });
+  },
+
+  decideAdminPayment(paymentId, decision) {
+    const isAccept = decision === 'accept';
+    this.openDecisionModal({
+      title: isAccept ? 'Accept Payment' : 'Reject Payment',
+      subtitle: isAccept
+        ? 'For Premium plans, accepting immediately unlocks Premium access for the user. For booking payments, it marks Payment Done for Tenant & Owner.'
+        : 'Rejecting keeps Premium locked (or lets the Tenant remake their booking payment) and sends the reason as a notification.',
+      badgeText: isAccept ? 'Accept Payment' : 'Reject Payment',
+      badgeClass: isAccept ? 'badge-available' : 'badge-unavailable',
+      label: isAccept ? 'Admin note' : 'Rejection reason',
+      placeholder: isAccept ? 'Payment verified and accepted by Admin.' : 'Explain why this payment is rejected...',
+      defaultValue: isAccept ? 'Payment verified and accepted by Admin.' : '',
+      required: !isAccept,
+      requiredError: 'Please provide a reason for rejecting this payment.',
+      submitLabel: isAccept ? 'Accept Payment' : 'Reject Payment',
+      submitClass: isAccept ? 'btn-mint' : 'btn-danger',
+      presets: isAccept
+        ? ['Payment verified and accepted by Admin.', 'Online sandbox payment approved.']
+        : ['Invalid transaction details.', 'Payment could not be verified — please retry.', 'Incorrect payment amount.'],
+      onSubmit: async (note) => {
+        await API.patch(`/api/admin/payments/${paymentId}/decision`, { decision, note });
+        toast(isAccept ? 'Payment accepted!' : 'Payment rejected — user notified to remake payment.', 'success');
+        await this.refreshSession();
+        await this.render();
+      },
+    });
+  },
+
+  openReceiptModalById(paymentId) {
+    const p = this.paymentLookup && this.paymentLookup[paymentId];
+    if (!p) { toast('Receipt not found.', 'error'); return; }
+    this.openReceiptModal(p);
   },
 
   openReceiptModal(p) {
+    const st = p.display_status || p.payment_status;
     openModal(`
       <div style="text-align:center;margin-bottom:14px;">
         <span class="brand-mark" style="margin:0 auto 8px;">${Icons.shieldCheck(18)}</span>
@@ -645,12 +905,13 @@ const App = {
         <div class="form-hint">${esc(p.receipt_number)}</div>
       </div>
       <div style="display:flex;flex-direction:column;gap:8px;font-size:0.9rem;border-top:1px solid var(--line-200);border-bottom:1px solid var(--line-200);padding:14px 0;margin-bottom:14px;">
-        <div style="display:flex;justify-content:space-between;"><span>Description</span><strong>${esc(p.description)}</strong></div>
+        <div style="display:flex;justify-content:space-between;gap:12px;"><span>Description</span><strong style="text-align:right;">${esc(p.description_clean || p.description)}</strong></div>
+        ${p.decision_note ? `<div style="display:flex;justify-content:space-between;gap:12px;"><span>Confirmation Note</span><span style="text-align:right;">${esc(p.decision_note)}</span></div>` : ''}
         <div style="display:flex;justify-content:space-between;"><span>Transaction Ref</span><code>${esc(p.transaction_ref)}</code></div>
         <div style="display:flex;justify-content:space-between;"><span>Payment Method</span><span>${esc(p.payment_method)}</span></div>
-        <div style="display:flex;justify-content:space-between;"><span>Status</span><span class="badge ${badgeClassForStatus(p.payment_status)}">${formatStatusLabel(p.payment_status)}</span></div>
+        <div style="display:flex;justify-content:space-between;"><span>Status</span><span class="badge ${badgeClassForStatus(st)}">${st === 'paid' ? 'Payment Done' : formatStatusLabel(st)}</span></div>
         <div style="display:flex;justify-content:space-between;"><span>Date</span><span>${formatDate(p.created_at)}</span></div>
-        <div style="display:flex;justify-content:space-between;font-size:1.1rem;padding-top:6px;"><strong>Total Paid</strong><strong>${formatINR(p.amount_inr)}</strong></div>
+        <div style="display:flex;justify-content:space-between;font-size:1.1rem;padding-top:6px;"><strong>Total Amount</strong><strong>${formatINR(p.amount_inr)}</strong></div>
       </div>
       <button type="button" class="btn btn-primary btn-full" onclick="window.print()">Print Receipt</button>
     `);
@@ -827,7 +1088,7 @@ const App = {
   },
 
   setAdminTab(tab) { this.adminTab = tab; this.render(); },
-  setAdminFilter(tab, status) { if (tab === 'docs') this.adminDocFilter = status; if (tab === 'props') this.adminPropFilter = status; this.render(); },
+  setAdminFilter(tab, status) { if (tab === 'docs') this.adminDocFilter = status; if (tab === 'props') this.adminPropFilter = status; if (tab === 'payments') this.adminPayFilter = status; this.render(); },
 
   togglePasswordVisibility(inputId, btn) {
     const input = document.getElementById(inputId);
