@@ -586,7 +586,10 @@ const Pages = {
                 <div style="display:flex;align-items:center;gap:10px;padding:12px;border-radius:var(--radius-md);background:var(--surface-50);border:1px solid var(--line-200);margin-bottom:16px;">
                   <div class="nav-user-avatar" style="width:36px;height:36px;font-size:0.88rem;">${esc((p.owner_name || 'O').charAt(0).toUpperCase())}</div>
                   <div>
-                    <div style="font-weight:700;font-size:0.92rem;">${esc(p.owner_name)}</div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <span style="font-weight:700;font-size:0.92rem;">${esc(p.owner_name)}</span>
+                      ${p.owner_verification_status === 'verified' ? `<span class="badge badge-available" style="font-size:0.66rem;padding:2px 7px;display:inline-flex;align-items:center;gap:3px;">${Icons.shieldCheck(11)} Verified Owner</span>` : ''}
+                    </div>
                     <div style="font-size:0.78rem;color:var(--ink-500);">Listed Property Owner</div>
                   </div>
                 </div>
@@ -770,7 +773,7 @@ const Pages = {
 
     const verifyBanner = u.verification_status === 'verified'
       ? `<div class="callout callout-mint">${Icons.shieldCheck(18)}<div><strong>Identity Verified</strong> — You can unlock direct owner contacts and apply to all Verified Homes across Pune. ${esc(u.verification_note)}</div></div>`
-      : u.verification_status === 'pending'
+      : u.verification_status === 'pending_review'
         ? `<div class="callout callout-amber">${Icons.lock(18)}<div><strong>Verification Pending Review</strong> — Our admin team is reviewing your latest uploaded document. ${esc(u.verification_note)}</div></div>`
         : `<div class="callout callout-crimson">${Icons.upload(18)}<div><strong>Verification Needed</strong> — Upload a masked ID below to unlock Verified Homes and owner approval requests. ${esc(u.verification_note)}</div></div>`;
 
@@ -783,7 +786,7 @@ const Pages = {
             <p class="section-sub">${esc(u.email)} ${u.occupation ? `· ${esc(u.occupation)}` : ''}</p>
           </div>
           <span class="badge ${badgeClassForStatus(u.verification_status)}" style="padding:7px 14px;font-size:0.8rem;">
-            ${u.verification_status === 'verified' ? Icons.shieldCheck(14) : ''} Verification: ${capFirst(u.verification_status)}
+            ${u.verification_status === 'verified' ? Icons.shieldCheck(14) : ''} Verification: ${formatStatusLabel(u.verification_status)}
           </span>
         </div>
       </section>

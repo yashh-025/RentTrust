@@ -41,6 +41,7 @@ const {
   signToken,
   verifyToken,
   sanitizeUser,
+  normalizeVerificationStatus,
   setSessionCookie,
   clearSessionCookie,
   extractToken,
@@ -297,6 +298,7 @@ function formatProperty(row, viewer, savedSet = new Set(), approvedPropertySet =
     id: row.id,
     owner_id: row.owner_id,
     owner_name: row.owner_name || 'RentTrust Owner',
+    owner_verification_status: normalizeVerificationStatus(row.owner_verification_status),
     title: row.title,
     slug: row.slug,
     locality: row.locality,
@@ -890,14 +892,14 @@ app.get('/api/properties', asyncRoute(async (req, res) => {
 
   const safeLimit = Math.min(Math.max(Number.parseInt(limitNum, 10) || 50, 1), 100);
   const rows = await query(`
-    SELECT p.*, u.name AS owner_name, u.phone AS owner_phone, u.email AS owner_email,
+    SELECT p.*, u.name AS owner_name, u.phone AS owner_phone, u.email AS owner_email, u.verification_status AS owner_verification_status,
       AVG(CASE WHEN r.moderation_status = 'published' THEN r.rating END) AS avg_rating,
       COUNT(DISTINCT CASE WHEN r.moderation_status = 'published' THEN r.id END) AS review_count
     FROM properties p
     LEFT JOIN users u ON u.id = p.owner_id
     LEFT JOIN reviews r ON r.property_id = p.id
     ${whereClause}
-    GROUP BY p.id, u.name, u.phone, u.email
+    GROUP BY p.id, u.name, u.phone, u.email, u.verification_status
     ${orderBy}
     LIMIT ${safeLimit}
   `, params);
@@ -912,14 +914,14 @@ app.get('/api/properties', asyncRoute(async (req, res) => {
 app.get('/api/properties/:id', asyncRoute(async (req, res) => {
   const propId = Number(req.params.id);
   const row = await queryOne(`
-    SELECT p.*, u.name AS owner_name, u.phone AS owner_phone, u.email AS owner_email,
+    SELECT p.*, u.name AS owner_name, u.phone AS owner_phone, u.email AS owner_email, u.verification_status AS owner_verification_status,
       AVG(CASE WHEN r.moderation_status = 'published' THEN r.rating END) AS avg_rating,
       COUNT(DISTINCT CASE WHEN r.moderation_status = 'published' THEN r.id END) AS review_count
     FROM properties p
     LEFT JOIN users u ON u.id = p.owner_id
     LEFT JOIN reviews r ON r.property_id = p.id
     WHERE p.id = ?
-    GROUP BY p.id, u.name, u.phone, u.email
+    GROUP BY p.id, u.name, u.phone, u.email, u.verification_status
   `, [propId]);
   if (!row) return res.status(404).json({ error: 'Property listing not found.' });
 

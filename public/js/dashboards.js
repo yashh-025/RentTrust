@@ -113,7 +113,10 @@ function renderSettingsFullPanel(user) {
     <div style="display:flex;flex-direction:column;gap:22px;">
       <div class="detail-layout" style="grid-template-columns:1fr 1fr;gap:22px;">
         <div class="panel-card">
-          <h2 style="margin:0 0 6px;font-size:1.12rem;">Update Profile</h2>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+            <h2 style="margin:0;font-size:1.12rem;">Update Profile</h2>
+            <span class="badge ${badgeClassForStatus(user.verification_status)}">${user.verification_status === 'verified' ? `${Icons.shieldCheck(12)} ` : ''}${formatStatusLabel(user.verification_status)}</span>
+          </div>
           <p class="form-hint" style="margin:0 0 14px;">Your account role (<strong>${capFirst(user.role)}</strong>) cannot be changed here.</p>
           <form id="profile-update-form" style="display:flex;flex-direction:column;gap:11px;">
             <div class="field">
@@ -298,6 +301,7 @@ Pages.dashboard = async function (section = 'verification') {
   const u = data.user;
   const active = section || 'bookings';
   const unread = data.unread_notifications || 0;
+  App.unreadNotifications = unread;
 
   const navItems = [
     ['find-home', 'Find Home', Icons.home(15), '#/browse', 0],
@@ -599,6 +603,7 @@ Pages.owner = async function (section = 'dashboard') {
   const u = data.user;
   const active = section || 'dashboard';
   const unread = data.unread_notifications || 0;
+  App.unreadNotifications = unread;
 
   const navItems = [
     ['dashboard', 'Dashboard', Icons.layers(15), '#/owner/dashboard', 0],

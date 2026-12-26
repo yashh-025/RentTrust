@@ -88,6 +88,7 @@ const App = {
         <a href="${dashHref}" class="nav-user-chip">
           <span class="nav-user-avatar" style="overflow:hidden;">${u.profile_photo_url ? `<img src="${esc(u.profile_photo_url)}" alt="" style="width:100%;height:100%;object-fit:cover;" />` : esc(u.name.charAt(0).toUpperCase())}</span>
           <span>${esc(u.name.split(' ')[0])} · ${esc(dashLabel)}</span>
+          ${!isAdmin && u.verification_status === 'verified' ? `<span class="badge badge-available" style="font-size:0.64rem;padding:2px 6px;display:inline-flex;align-items:center;gap:3px;">${Icons.shieldCheck(10)} Verified</span>` : ''}
           ${this.unreadNotifications > 0 && !isAdmin ? `<span class="dash-nav-badge" style="min-width:18px;height:18px;font-size:0.65rem;">${this.unreadNotifications}</span>` : ''}
         </a>
         <button type="button" class="btn btn-ghost btn-sm" onclick="App.logout()">Log out</button>
@@ -222,6 +223,7 @@ const App = {
       }
 
       main.innerHTML = html;
+      this.renderHeader();
       this.bindPageEvents();
       window.scrollTo({ top: 0, behavior: 'instant' });
     } catch (err) {
