@@ -458,23 +458,27 @@ const App = {
       });
     }
 
-    // Inline Owner Add Property form
+    // Inline Owner Add Property form -> Step 2: ₹1,000 Online Listing Fee to Admin
     const inlinePropForm = document.getElementById('inline-new-prop-form');
     if (inlinePropForm) {
       inlinePropForm.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const fd = new FormData(inlinePropForm);
-        if (!fd.get('request_verification')) fd.set('request_verification', 'false');
         const errBox = document.getElementById('inline-prop-error');
         errBox.classList.add('hidden');
-        try {
-          await API.post('/api/owner/properties', fd);
-          toast('Property published!', 'success');
-          location.hash = '#/owner/properties';
-        } catch (err) {
-          errBox.textContent = err.message;
+        const fd = new FormData(inlinePropForm);
+        const title = String(fd.get('title') || '').trim();
+        const rent = Number(fd.get('rent_monthly'));
+        if (title.length < 3) {
+          errBox.textContent = 'Property title must be at least 3 characters.';
           errBox.classList.remove('hidden');
+          return;
         }
+        if (Number.isNaN(rent) || rent < 1000) {
+          errBox.textContent = 'Monthly rent must be at least ₹1,000.';
+          errBox.classList.remove('hidden');
+          return;
+        }
+        this.openListingPaymentModal(fd);
       });
     }
 
@@ -862,28 +866,142 @@ const App = {
     });
   },
 
-  decideAdminPayment(paymentId, decision) {
+  openListingPaymentModal(formData, remakePropId = null, remakeTitle = '') {
+    const LISTING_FEE = 1000;
+    let method = 'Online - UPI';
+    const propTitle = remakeTitle || String(formData?.get('title') || 'New Property');
+    const renderCheckout = () => {
+      openModal(`
+        <div class="decision-modal-head">
+          <span class="badge badge-crimson">Step 2 of 2 · ₹1,000 Listing Fee to Admin</span>
+          <h2>${remakePropId ? 'Remake Listing Fee Payment' : 'Pay Property Listing Fee'}</h2>
+          <p>Listing <strong>${esc(propTitle)}</strong> costs <strong>₹${LISTING_FEE.toLocaleString('en-IN')}</strong> per property (online only). After payment, Admin inspects your listing and decides whether to publish it as <strong>Verified (Physical)</strong> or <strong>Standard</strong>.</p>
+        </div>
+        <div class="callout callout-amber" style="margin-bottom:12px;font-size:0.82rem;">
+          ${Icons.lock(15)}<span><strong>Sandbox / Demo Online Payment:</strong> No real money is charged. Your listing goes live only after Admin accepts it.</span>
+        </div>
+        <form id="listing-pay-form" style="display:flex;flex-direction:column;gap:12px;">
+          <div id="lst-pay-error" class="form-error hidden"></div>
+          <div>
+            <div class="decision-presets-label">Select Online Method (To Admin)</div>
+            <div class="pay-method-grid cols-3" id="lst-method-grid">
+              <button type="button" class="pay-method-card ${method === 'Online - UPI' ? 'active' : ''}" data-method="Online - UPI"><strong>UPI</strong><span>GPay / PhonePe / Paytm</span></button>
+              <button type="button" class="pay-method-card ${method === 'Online - Card' ? 'active' : ''}" data-method="Online - Card"><strong>Card</strong><span>Debit / Credit Card</span></button>
+              <button type="button" class="pay-method-card ${method === 'Online - Net Banking' ? 'active' : ''}" data-method="Online - Net Banking"><strong>Net Banking</strong><span>All major banks</span></button>
+            </div>
+          </div>
+          ${method === 'Online - UPI' ? `
+            <div class="field"><label for="lst-detail">Demo UPI ID *</label><input id="lst-detail" name="payment_detail" class="input" value="owner@upi" placeholder="yourname@upi" required /></div>` : method === 'Online - Card' ? `
+            <div class="field"><label for="lst-detail">Demo Card Number (test digits only) *</label><input id="lst-detail" name="payment_detail" class="input" inputmode="numeric" value="4242 4242 4242 4242" maxlength="19" required /></div>
+            <div class="form-grid-2">
+              <div class="field"><label>Expiry (MM/YY)</label><input class="input" value="12/30" maxlength="5" /></div>
+              <div class="field"><label>CVV (demo)</label><input class="input" value="123" maxlength="4" /></div>
+            </div>
+            <div class="form-hint">We never store your full card number or CVV — only the last 4 digits are saved.</div>` : `
+            <div class="field"><label for="lst-detail">Select Bank (Demo) *</label>
+              <select id="lst-detail" name="payment_detail" class="select">
+                <option>State Bank of India (SBI)</option>
+                <option>HDFC Bank</option>
+                <option>ICICI Bank</option>
+                <option>Axis Bank</option>
+                <option>Kotak Mahindra Bank</option>
+              </select>
+            </div>`}
+          <div class="decision-actions">
+            <button type="button" class="btn btn-outline" onclick="closeModal()">Back</button>
+            <button type="submit" id="lst-pay-btn" class="btn btn-primary">Pay ₹${LISTING_FEE.toLocaleString('en-IN')} Online &amp; Submit to Admin</button>
+          </div>
+        </form>
+      `);
+      document.getElementById('lst-method-grid').querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => { method = btn.dataset.method; renderCheckout(); });
+      });
+      document.getElementById('listing-pay-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const payFd = new FormData(e.target);
+        const detail = String(payFd.get('payment_detail') || '').trim();
+        const errBox = document.getElementById('lst-pay-error');
+        const btn = document.getElementById('lst-pay-btn');
+        errBox.classList.add('hidden');
+        btn.disabled = true;
+        btn.textContent = 'Submitting...';
+        try {
+          let res;
+          if (remakePropId) {
+            res = await API.post(`/api/owner/properties/${remakePropId}/pay-listing`, {
+              payment_method: method,
+              payment_detail: detail,
+            });
+          } else {
+            formData.set('payment_method', method);
+            formData.set('payment_detail', detail);
+            res = await API.post('/api/owner/properties', formData);
+          }
+          closeModal();
+          toast(res.message || 'Listing submitted with ₹1,000 fee for Admin review!', 'success');
+          await this.refreshSession();
+          if (location.hash === '#/owner/properties') await this.render();
+          else location.hash = '#/owner/properties';
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.classList.remove('hidden');
+          btn.disabled = false;
+          btn.textContent = `Pay ₹${LISTING_FEE.toLocaleString('en-IN')} Online & Submit to Admin`;
+        }
+      });
+    };
+    renderCheckout();
+  },
+
+  openRemakeListingPaymentModal(propId) {
+    const p = (this.ownerProperties || []).find((row) => row.id === Number(propId));
+    this.openListingPaymentModal(null, Number(propId), p ? p.title : `Property #${propId}`);
+  },
+
+  decideAdminPayment(paymentId, decision, listingTier = '') {
     const isAccept = decision === 'accept';
+    const isListing = Boolean(listingTier);
+    const tierLabel = listingTier === 'verified' ? 'Verified (Physically Inspected)' : 'Standard';
     this.openDecisionModal({
-      title: isAccept ? 'Accept Payment' : 'Reject Payment',
+      title: isAccept
+        ? (isListing ? `Accept & Publish as ${tierLabel}` : 'Accept Payment')
+        : 'Reject Payment',
       subtitle: isAccept
-        ? 'For Premium plans, accepting immediately unlocks Premium access for the user. For booking payments, it marks Payment Done for Tenant & Owner.'
-        : 'Rejecting keeps Premium locked (or lets the Tenant remake their booking payment) and sends the reason as a notification.',
-      badgeText: isAccept ? 'Accept Payment' : 'Reject Payment',
-      badgeClass: isAccept ? 'badge-available' : 'badge-unavailable',
-      label: isAccept ? 'Admin note' : 'Rejection reason',
-      placeholder: isAccept ? 'Payment verified and accepted by Admin.' : 'Explain why this payment is rejected...',
-      defaultValue: isAccept ? 'Payment verified and accepted by Admin.' : '',
+        ? (isListing
+          ? (listingTier === 'verified'
+            ? 'Accepts the ₹1,000 listing fee and publishes this property LIVE as Physically Verified (Direct Booking enabled).'
+            : 'Accepts the ₹1,000 listing fee and publishes this property LIVE as a Standard listing.')
+          : 'For Premium plans, accepting unlocks Premium access. For booking payments, it marks Payment Done for Tenant & Owner.')
+        : 'Rejecting notifies the payer with your reason so they can remake the payment.',
+      badgeText: isAccept ? (isListing ? tierLabel : 'Accept Payment') : 'Reject Payment',
+      badgeClass: isAccept ? (listingTier === 'sample' ? 'badge-sample' : 'badge-available') : 'badge-unavailable',
+      label: isAccept ? 'Admin inspection / confirmation note' : 'Rejection reason',
+      placeholder: isAccept
+        ? (isListing
+          ? (listingTier === 'verified' ? 'Physically inspected by Admin — direct verified booking enabled.' : 'Approved as Standard listing.')
+          : 'Payment verified and accepted by Admin.')
+        : 'Explain why this payment / listing is rejected...',
+      defaultValue: isAccept
+        ? (isListing
+          ? (listingTier === 'verified' ? 'Physically verified by RentTrust Admin — direct verified booking enabled.' : 'Approved as Standard listing (not physically inspected yet).')
+          : 'Payment verified and accepted by Admin.')
+        : '',
       required: !isAccept,
       requiredError: 'Please provide a reason for rejecting this payment.',
-      submitLabel: isAccept ? 'Accept Payment' : 'Reject Payment',
-      submitClass: isAccept ? 'btn-mint' : 'btn-danger',
+      submitLabel: isAccept ? (isListing ? `Accept as ${listingTier === 'verified' ? 'Verified' : 'Standard'}` : 'Accept Payment') : 'Reject Payment',
+      submitClass: isAccept ? (listingTier === 'sample' ? 'btn-primary' : 'btn-mint') : 'btn-danger',
       presets: isAccept
-        ? ['Payment verified and accepted by Admin.', 'Online sandbox payment approved.']
-        : ['Invalid transaction details.', 'Payment could not be verified — please retry.', 'Incorrect payment amount.'],
+        ? (isListing
+          ? (listingTier === 'verified'
+            ? ['Physically verified by RentTrust Admin — direct verified booking enabled.', 'Site visit passed: photos, address & ownership verified.']
+            : ['Approved as Standard listing (not physically inspected yet).', 'Basic details checked; physical visit pending.'])
+          : ['Payment verified and accepted by Admin.', 'Online sandbox payment approved.'])
+        : ['Invalid transaction details.', 'Incomplete property photos or address.', 'Incorrect payment amount.'],
       onSubmit: async (note) => {
-        await API.patch(`/api/admin/payments/${paymentId}/decision`, { decision, note });
-        toast(isAccept ? 'Payment accepted!' : 'Payment rejected — user notified to remake payment.', 'success');
+        const body = { decision, note };
+        if (isListing) body.listing_tier = listingTier;
+        await API.patch(`/api/admin/payments/${paymentId}/decision`, body);
+        toast(isAccept ? (isListing ? `Property live as ${tierLabel}!` : 'Payment accepted!') : 'Payment rejected — user notified to remake payment.', 'success');
         await this.refreshSession();
         await this.render();
       },
@@ -1271,28 +1389,34 @@ const App = {
   async verifyProperty(propId, tier) {
     const cfgMap = {
       verified: {
-        title: 'Approve & Verify Property',
-        subtitle: 'This listing will receive the Verified badge on RentTrust.',
-        badgeText: 'Verified Listing',
+        title: 'Accept as Verified (Physical Inspection)',
+        subtitle: 'Confirms physical verification & settles any pending ₹1,000 listing fee. Publishes LIVE with Direct Booking enabled.',
+        badgeText: 'Verified (Physical)',
         badgeClass: 'badge-available',
-        defaultValue: 'Ownership and listing verified by RentTrust.',
-        submitLabel: 'Approve Property',
+        defaultValue: 'Physically verified by RentTrust Admin — direct verified booking enabled.',
+        submitLabel: 'Accept as Verified',
         submitClass: 'btn-mint',
-        presets: ['Ownership and listing verified by RentTrust.', 'Photos, address, and ownership verified.'],
+        presets: [
+          'Physically verified by RentTrust Admin — direct verified booking enabled.',
+          'Site visit passed: photos, address, and ownership verified.',
+        ],
       },
       sample: {
-        title: 'Set Property as Free Sample',
-        subtitle: 'Mark this listing as a sample/unverified preview listing.',
-        badgeText: 'Free Sample',
+        title: 'Accept as Standard Listing',
+        subtitle: 'Settles any pending ₹1,000 listing fee and publishes LIVE as a Standard listing (not physically inspected yet).',
+        badgeText: 'Standard Listing',
         badgeClass: 'badge-sample',
-        defaultValue: '',
-        submitLabel: 'Set Sample',
+        defaultValue: 'Approved as Standard listing (not physically inspected yet).',
+        submitLabel: 'Accept as Standard',
         submitClass: 'btn-primary',
-        presets: ['Pending full property ownership review.'],
+        presets: [
+          'Approved as Standard listing (not physically inspected yet).',
+          'Basic details approved; physical visit pending.',
+        ],
       },
       rejected: {
         title: 'Reject Property Listing',
-        subtitle: 'Let the owner know why this listing could not be approved.',
+        subtitle: 'Rejects the listing (and pending ₹1,000 fee). Owner sees the reason and can remake the listing payment.',
         badgeText: 'Reject Listing',
         badgeClass: 'badge-unavailable',
         defaultValue: '',
@@ -1307,11 +1431,11 @@ const App = {
     if (!cfg) return;
     this.openDecisionModal({
       ...cfg,
-      label: 'Admin note',
-      placeholder: 'Add a note for the property owner...',
+      label: 'Admin inspection / decision note',
+      placeholder: 'Add a note for the property owner and tenants...',
       onSubmit: async (verification_note) => {
-        await API.patch(`/api/admin/properties/${propId}/verify`, { verification_tier: tier, verification_note });
-        toast(`Property tier set to ${tier}.`, 'success');
+        const res = await API.patch(`/api/admin/properties/${propId}/verify`, { verification_tier: tier, verification_note });
+        toast(`Property updated: ${res.label || formatStatusLabel(tier)}.`, 'success');
         await this.render();
       },
     });

@@ -69,7 +69,7 @@ function formatStatusLabel(status) {
     paid: 'Paid',
     available: 'Available',
     unavailable: 'Unavailable',
-    sample: 'Free Sample',
+    sample: 'Standard',
   };
   const key = String(status || '').toLowerCase();
   return map[key] || capFirst(key.replace(/_/g, ' '));

@@ -282,8 +282,8 @@ const Pages = {
               <span style="font-size:0.78rem;font-weight:700;color:var(--ink-500);margin-right:4px;">Tier:</span>
               ${[
                 ['all', 'All Listings'],
-                ['sample', 'Free Sample'],
-                ['verified', 'Verified Only'],
+                ['verified', 'Verified (Physical)'],
+                ['sample', 'Standard'],
               ].map(([val, label]) => `
                 <button type="button" class="filter-pill ${state.tier === val ? 'active' : ''}" data-filter-tier="${val}">${label}</button>
               `).join('')}
@@ -338,10 +338,12 @@ const Pages = {
     const myReq = data.my_request;
 
     const tierBadge = p.verification_tier === 'verified'
-      ? `<span class="badge badge-verified">${Icons.shieldCheck(12)} RentTrust Verified</span>`
+      ? `<span class="badge badge-verified">${Icons.shieldCheck(12)} Physically Verified (Premium)</span>`
       : p.verification_tier === 'pending'
-        ? `<span class="badge badge-pending">Verification Pending</span>`
-        : `<span class="badge badge-sample">Free Sample Listing</span>`;
+        ? `<span class="badge badge-pending">Pending Admin Review</span>`
+        : p.verification_tier === 'rejected'
+          ? `<span class="badge badge-unavailable">Listing Rejected</span>`
+          : `<span class="badge badge-sample">Standard Listing</span>`;
 
     const contactBox = p.contact && p.contact.unlocked
       ? `
@@ -387,13 +389,17 @@ const Pages = {
     } else if (data.can_request) {
       requestSection = `
         <form id="property-request-form" data-property-id="${p.id}" style="display:flex;flex-direction:column;gap:12px;">
-          <h3 style="margin:0;font-size:1rem;">Request Visit / Tenancy Approval</h3>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <h3 style="margin:0;font-size:1rem;">${p.verification_tier === 'verified' ? 'Book Directly (Verified Home)' : 'Request Visit / Booking'}</h3>
+            ${p.verification_tier === 'verified' ? `<span class="badge badge-available" style="font-size:0.66rem;">${Icons.shieldCheck(10)} Direct Booking</span>` : ''}
+          </div>
+          ${p.verification_tier === 'verified' ? `<div class="form-hint" style="margin:-4px 0 0;">This property passed RentTrust physical verification. You can apply for direct tenancy booking right away!</div>` : ''}
           <div class="form-grid-2">
             <div class="field">
               <label for="req-type">Request Type</label>
               <select id="req-type" name="request_type" class="select">
                 <option value="visit">Schedule Visit</option>
-                <option value="tenancy">Apply for Tenancy</option>
+                <option value="tenancy" ${p.verification_tier === 'verified' ? 'selected' : ''}>${p.verification_tier === 'verified' ? 'Direct Tenancy Booking' : 'Apply for Tenancy'}</option>
               </select>
             </div>
             <div class="field">
@@ -409,7 +415,7 @@ const Pages = {
             <label for="req-msg">Message to ${esc(p.owner_name)}</label>
             <textarea id="req-msg" name="message" class="textarea" placeholder="Introduce yourself, occupation, and preferred visit timing..." required></textarea>
           </div>
-          <button type="submit" class="btn btn-primary btn-full">Send Approval Request</button>
+          <button type="submit" class="btn btn-primary btn-full">${p.verification_tier === 'verified' ? 'Book Verified Property Directly' : 'Send Approval Request'}</button>
         </form>`;
     } else {
       requestSection = `
@@ -536,7 +542,21 @@ const Pages = {
                 <div style="font-size:0.86rem;color:var(--ink-600);">
                   <strong>Preferred tenant:</strong> ${esc(p.preferred_tenant || 'Any')} · <strong>Bathrooms:</strong> ${esc(p.bathrooms)}
                 </div>
-                ${p.verification_note ? `<div class="callout callout-mint" style="margin-top:14px;">${Icons.shieldCheck(16)}<span>${esc(p.verification_note)}</span></div>` : ''}
+                ${p.verification_tier === 'verified' ? `
+                  <div class="callout callout-mint" style="margin-top:16px;flex-direction:column;align-items:flex-start;gap:8px;">
+                    <div style="display:flex;align-items:center;gap:8px;font-weight:700;">${Icons.shieldCheck(17)} Physically Verified by RentTrust Admin (Premium Property)</div>
+                    <ul style="margin:0;padding-left:18px;font-size:0.85rem;display:flex;flex-direction:column;gap:4px;">
+                      <li><strong>Physical Inspection Passed:</strong> Address, photos, and property condition checked directly by RentTrust Admin.</li>
+                      <li><strong>Direct Booking Enabled:</strong> You can book directly as a verified tenant without extra broker steps.</li>
+                      <li><strong>Protected Payments &amp; Reviews:</strong> Payments require confirmation and both Owner &amp; Admin oversee verified-property bookings.</li>
+                      ${p.owner_verification_status === 'verified' ? `<li><strong>Owner KYC:</strong> Property owner identity is Admin-verified.</li>` : ''}
+                    </ul>
+                    ${p.verification_note ? `<div style="font-size:0.82rem;opacity:0.9;"><strong>Admin Inspection Note:</strong> ${esc(p.verification_note)}</div>` : ''}
+                  </div>` : p.verification_tier === 'sample' ? `
+                  <div class="callout callout-amber" style="margin-top:16px;">
+                    ${Icons.lock(16)}
+                    <div><strong>Standard Listing:</strong> Approved by Admin as a Standard listing (not physically inspected yet). Schedule a visit before transferring deposit or rent.${p.verification_note ? ` <span class="form-hint">${esc(p.verification_note)}</span>` : ''}</div>
+                  </div>` : p.verification_note ? `<div class="callout callout-amber" style="margin-top:14px;">${Icons.lock(16)}<span>${esc(p.verification_note)}</span></div>` : ''}
                 <h3 style="margin:22px 0 8px;font-size:0.98rem;">Amenities</h3>
                 <div class="amenities-list">
                   ${(p.amenities || []).map((a) => `<span class="amenity-pill">${Icons.check(12)} ${esc(a)}</span>`).join('')}

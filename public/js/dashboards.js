@@ -162,7 +162,7 @@ function renderPaymentsPanel(records, role = 'tenant', approvedBookings = []) {
         </table></div>
       </div>` : ''}
     <div class="panel-card">
-      <h2 style="margin:0 0 6px;font-size:1.15rem;">${role === 'owner' ? 'My Subscription &amp; Admin Payments' : 'Payment History &amp; Receipts'} (${payList.length})</h2>
+      <h2 style="margin:0 0 6px;font-size:1.15rem;">${role === 'owner' ? 'My Listing Fee Payments (₹1,000 to Admin)' : 'Payment History &amp; Receipts'} (${payList.length})</h2>
       <p class="form-hint" style="margin:0 0 14px;">Track pending, accepted (Payment Done), and rejected transactions.</p>
       ${payList.length > 0 ? `
         <div class="table-wrap">
@@ -171,28 +171,32 @@ function renderPaymentsPanel(records, role = 'tenant', approvedBookings = []) {
             <tbody>
               ${payList.map((p) => {
                 const st = p.display_status || p.payment_status;
-                const typeBadge = p.is_premium
-                  ? '<span class="badge badge-crimson" style="font-size:0.64rem;padding:2px 6px;">Premium → Admin</span>'
-                  : p.is_verified_property
-                    ? '<span class="badge badge-available" style="font-size:0.64rem;padding:2px 6px;">Verified Property</span>'
-                    : p.is_booking_payment
-                      ? '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Tenant → Owner</span>'
-                      : '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Plan</span>';
+                const typeBadge = p.is_listing_fee
+                  ? '<span class="badge badge-crimson" style="font-size:0.64rem;padding:2px 6px;">Listing Fee → Admin</span>'
+                  : p.is_premium
+                    ? '<span class="badge badge-crimson" style="font-size:0.64rem;padding:2px 6px;">Premium → Admin</span>'
+                    : p.is_verified_property
+                      ? '<span class="badge badge-available" style="font-size:0.64rem;padding:2px 6px;">Verified Property</span>'
+                      : p.is_booking_payment
+                        ? '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Tenant → Owner</span>'
+                        : '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Plan</span>';
                 return `
                   <tr>
                     <td>${typeBadge}<div><strong>${esc(p.receipt_number || '—')}</strong></div><div class="form-hint">${esc(p.transaction_ref || '')}</div></td>
                     <td>${esc(p.description_clean || p.description || p.plan_name)}${p.decision_note ? `<div class="form-hint" style="${st === 'rejected' ? 'color:var(--red-700);' : ''}">Note: ${esc(p.decision_note)}</div>` : ''}</td>
                     <td><strong>${formatINR(p.amount_inr)}</strong></td>
                     <td>${esc(p.payment_method || '—')}</td>
-                    <td><span class="badge ${badgeClassForStatus(st)}">${st === 'paid' ? 'Payment Done' : st === 'pending' ? 'Pending' : formatStatusLabel(st)}</span>${st === 'pending' ? `<div class="form-hint">${p.is_premium ? 'Awaiting Admin' : 'Awaiting Owner'}</div>` : ''}</td>
+                    <td><span class="badge ${badgeClassForStatus(st)}">${st === 'paid' ? 'Payment Done' : st === 'pending' ? 'Pending' : formatStatusLabel(st)}</span>${st === 'pending' ? `<div class="form-hint">${p.is_premium || p.is_listing_fee ? 'Awaiting Admin' : 'Awaiting Owner'}</div>` : ''}</td>
                     <td class="form-hint" style="white-space:nowrap;">${formatDate(p.created_at)}</td>
                     <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
                       <button type="button" class="btn btn-outline btn-sm" onclick="App.openReceiptModalById(${p.id})">Receipt</button>
-                      ${st === 'rejected' && p.is_booking_payment && role === 'tenant'
-                        ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.openPayForBooking(${p.booking_id}, true)">Remake</button>`
-                        : st === 'rejected' && p.is_premium
-                          ? `<a href="${role === 'owner' ? '#/owner/premium' : '#/dashboard/premium'}" class="btn btn-primary btn-sm">Remake</a>`
-                          : ''}
+                      ${st === 'rejected' && p.is_listing_fee && p.property_id && role === 'owner'
+                        ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.openRemakeListingPaymentModal(${p.property_id})">Remake ₹1,000</button>`
+                        : st === 'rejected' && p.is_booking_payment && role === 'tenant'
+                          ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.openPayForBooking(${p.booking_id}, true)">Remake</button>`
+                          : st === 'rejected' && p.is_premium && role === 'tenant'
+                            ? `<a href="#/dashboard/premium" class="btn btn-primary btn-sm">Remake</a>`
+                            : ''}
                     </div></td>
                   </tr>`;
               }).join('')}
@@ -731,7 +735,7 @@ Pages.owner = async function (section = 'dashboard') {
     ['tenants', 'Tenant Management', Icons.usersCheck(15), '#/owner/tenants', 0],
     ['notifications', 'Notifications', Icons.bell(15), '#/owner/notifications', unread],
     ['reviews', 'Reviews & Ratings', Icons.star(14), '#/owner/reviews', 0],
-    ['premium', 'Standard & Premium', Icons.crown(15), '#/owner/premium', 0],
+    ['premium', 'Listing Fee (₹1,000)', Icons.crown(15), '#/owner/premium', 0],
     ['payments', 'Payments', Icons.creditCard(15), '#/owner/payments', pendingIncomingPay],
     ['verification', 'My Profile & Verification', Icons.shieldCheck(15), '#/owner/verification', 0],
     ['settings', 'Settings', Icons.settings(15), '#/owner/settings', 0],
@@ -744,12 +748,16 @@ Pages.owner = async function (section = 'dashboard') {
       <div class="panel-card">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
           <h2 style="margin:0;font-size:1.15rem;">My Properties (${props.length})</h2>
-          <a href="#/owner/add-property" class="btn btn-primary btn-sm">+ Add Property</a>
+          <a href="#/owner/add-property" class="btn btn-primary btn-sm">+ Add Property (₹1,000 Fee)</a>
         </div>
         ${props.length > 0 ? `
           <div class="table-wrap"><table>
-            <thead><tr><th>Listing</th><th>Rent</th><th>Availability</th><th>Listing Verification</th><th>Actions</th></tr></thead>
-            <tbody>${props.map((p) => `
+            <thead><tr><th>Listing</th><th>Rent</th><th>Availability</th><th>Listing Tier</th><th>Listing Fee (₹1,000)</th><th>Actions</th></tr></thead>
+            <tbody>${props.map((p) => {
+              const lp = p.latest_listing_payment;
+              const lpSt = lp ? (lp.display_status || lp.payment_status) : '';
+              const locked = ['pending', 'rejected'].includes(p.verification_tier);
+              return `
               <tr>
                 <td>
                   <div style="display:flex;align-items:center;gap:12px;">
@@ -758,26 +766,38 @@ Pages.owner = async function (section = 'dashboard') {
                   </div>
                 </td>
                 <td><strong>${formatINR(p.rent_monthly)}</strong><div class="form-hint">Deposit ${formatINR(p.deposit)}</div></td>
-                <td><button type="button" class="badge ${badgeClassForStatus(p.availability)}" style="border:none;cursor:pointer;" onclick="App.toggleAvailability(${p.id}, '${p.availability === 'Available' ? 'Unavailable' : 'Available'}')">${esc(p.availability)} ↻</button></td>
+                <td>${locked
+                  ? `<span class="badge badge-unavailable" title="Goes live after Admin accepts">${esc(p.availability)}</span>`
+                  : `<button type="button" class="badge ${badgeClassForStatus(p.availability)}" style="border:none;cursor:pointer;" onclick="App.toggleAvailability(${p.id}, '${p.availability === 'Available' ? 'Unavailable' : 'Available'}')">${esc(p.availability)} ↻</button>`}</td>
                 <td>
-                  <span class="badge ${badgeClassForStatus(p.verification_tier)}">${formatStatusLabel(p.verification_tier)}</span>
-                  ${p.verification_tier === 'sample' ? `<div><button type="button" class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:0.74rem;color:var(--crimson-600);" onclick="App.requestPropVerify(${p.id})">Request verify</button></div>` : ''}
+                  <span class="badge ${badgeClassForStatus(p.verification_tier)}">${p.verification_tier === 'verified' ? `${Icons.shieldCheck(10)} Verified (Physical)` : formatStatusLabel(p.verification_tier)}</span>
+                  ${p.verification_tier === 'sample' ? `<div><button type="button" class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:0.74rem;color:var(--crimson-600);" onclick="App.requestPropVerify(${p.id})">Request physical verify</button></div>` : ''}
+                  ${p.verification_tier === 'rejected' && p.verification_note ? `<div class="form-hint" style="color:var(--red-700);">${esc(p.verification_note)}</div>` : ''}
                 </td>
+                <td>${lp
+                  ? `<span class="badge ${badgeClassForStatus(lpSt)}">${lpSt === 'paid' ? 'Paid' : formatStatusLabel(lpSt)}</span><div class="form-hint">${esc(lp.receipt_number)}</div>`
+                  : `<span class="form-hint">${['verified', 'sample'].includes(p.verification_tier) ? 'Approved' : '—'}</span>`}</td>
                 <td>
                   <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    ${p.verification_tier === 'rejected' ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.openRemakeListingPaymentModal(${p.id})">Remake ₹1,000</button>` : ''}
                     <a href="#/property/${p.id}" class="btn btn-outline btn-sm">View</a>
                     <button type="button" class="btn btn-outline btn-sm" onclick="App.openEditPropertyModal(${p.id})">${Icons.edit(13)} Edit</button>
                     <button type="button" class="btn btn-danger btn-sm" onclick="App.deleteProperty(${p.id})">Delete</button>
                   </div>
                 </td>
-              </tr>`).join('')}</tbody>
+              </tr>`;
+            }).join('')}</tbody>
           </table></div>` : `<div class="empty-state">No properties yet. <a href="#/owner/add-property" style="color:var(--crimson-600);font-weight:700;">Add your first listing</a>.</div>`}
       </div>`;
   } else if (active === 'add-property') {
     bodyHtml = `
       <div class="panel-card">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <span class="badge badge-crimson">Step 1 · Property Details</span>
+          <span class="badge badge-neutral">Step 2 · Pay ₹1,000 Online Listing Fee to Admin</span>
+        </div>
         <h2 style="margin:0 0 6px;font-size:1.2rem;">Add a New Pune Property</h2>
-        <p class="form-hint" style="margin:0 0 16px;">Property verification is reviewed separately from your Owner identity verification.</p>
+        <p class="form-hint" style="margin:0 0 14px;">There is no Standard/Premium subscription fee for Owners — pay a flat <strong>₹1,000 per property listing</strong> to Admin after filling details. Admin physically verifies your property and publishes it as <strong>Verified (Direct Booking)</strong> or <strong>Standard</strong>.</p>
         <form id="inline-new-prop-form" style="display:flex;flex-direction:column;gap:12px;">
           <div id="inline-prop-error" class="form-error hidden"></div>
           <div class="field"><label>Property Title</label><input name="title" class="input" placeholder="e.g., Paud Road Bright 2BHK" required /></div>
@@ -799,8 +819,10 @@ Pages.owner = async function (section = 'dashboard') {
           <div class="field"><label>Amenities (comma separated)</label><input name="amenities" class="input" placeholder="Lift, Balcony, Covered Parking, 24x7 Water" /></div>
           <div class="field"><label>Description</label><textarea name="description" class="textarea" required></textarea></div>
           <div class="field"><label>Property Photograph (JPG/PNG/WebP)</label><input name="image" type="file" accept=".jpg,.jpeg,.png,.webp" class="input" /></div>
-          <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;"><input type="checkbox" name="request_verification" value="true" checked /> Submit for RentTrust Property Verification</label>
-          <button type="submit" class="btn btn-primary" style="align-self:flex-start;">Publish Property</button>
+          <div class="callout callout-mint" style="font-size:0.84rem;">
+            ${Icons.shieldCheck(16)}<span>Next step: Pay <strong>₹1,000 online listing fee</strong> (demo UPI / Card / Net Banking) to Admin. Admin decides whether your listing goes live as <strong>Verified (Physically Inspected)</strong> or <strong>Standard</strong>.</span>
+          </div>
+          <button type="submit" class="btn btn-primary" style="align-self:flex-start;">Proceed to Listing Payment (₹1,000) →</button>
         </form>
       </div>`;
   } else if (active === 'bookings') {
@@ -865,7 +887,49 @@ Pages.owner = async function (section = 'dashboard') {
           </table></div>` : `<p class="section-sub">No reviews on your properties yet.</p>`}
       </div>`;
   } else if (active === 'premium') {
-    bodyHtml = renderPlansPanel(data.plans || [], u.subscription_plan || 'standard', 'owner', data.payments || []);
+    bodyHtml = `
+      <div class="panel-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+          <div>
+            <h2 style="margin:0;font-size:1.2rem;">Owner Property Listing Fee — ₹1,000 / Property</h2>
+            <p class="form-hint" style="margin:2px 0 0;">No monthly Standard or Premium subscription fee for Owners. Pay only <strong>₹1,000 per property</strong> when listing a home.</p>
+          </div>
+          <a href="#/owner/add-property" class="btn btn-primary btn-sm">+ Add Property (₹1,000)</a>
+        </div>
+        <div class="callout callout-mint" style="margin-bottom:16px;">
+          ${Icons.shieldCheck(18)}
+          <div><strong>How Admin assigns Standard vs Verified (Premium):</strong> After you submit property details and pay the ₹1,000 online listing fee to Admin, Admin reviews your listing and conducts a physical inspection. Admin then publishes your home as <strong>Verified (Physically Inspected / Direct Booking)</strong> or <strong>Standard</strong>.</div>
+        </div>
+        <div class="plans-grid">
+          <div class="plan-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <h3 style="margin:0;font-family:var(--font-display);">Standard Listing</h3>
+              <span class="badge badge-sample">Assigned by Admin</span>
+            </div>
+            <div class="plan-price">₹1,000 <span style="font-size:0.85rem;font-weight:500;color:var(--ink-500);">/ property listing</span></div>
+            <ul class="plan-features">
+              <li>Published live in RentTrust browse after Admin approval</li>
+              <li>Tenants can schedule visits and send booking requests</li>
+              <li>No separate monthly owner subscription needed</li>
+              <li>Eligible to request physical verification upgrade anytime</li>
+            </ul>
+          </div>
+          <div class="plan-card featured">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <h3 style="margin:0;font-family:var(--font-display);">Verified (Physical / Premium)</h3>
+              <span class="badge badge-available">${Icons.shieldCheck(11)} Physically Verified</span>
+            </div>
+            <div class="plan-price">₹1,000 <span style="font-size:0.85rem;font-weight:500;color:var(--ink-500);">/ property listing</span></div>
+            <ul class="plan-features">
+              <li>No extra fee — unlocked when Admin physically inspects the home</li>
+              <li>Displays <strong>Physically Verified (Premium)</strong> badge to tenants</li>
+              <li>Shows extra inspection details &amp; Admin verification note</li>
+              <li><strong>Direct Booking enabled</strong> for verified tenants</li>
+              <li>Both Owner &amp; Admin oversee verified-property payments</li>
+            </ul>
+          </div>
+        </div>
+      </div>`;
   } else if (active === 'payments') {
     const incoming = data.incoming_payments || [];
     bodyHtml = `
@@ -1037,6 +1101,7 @@ Pages.admin = async function () {
   const filteredProps = propFilter === 'all' ? properties : properties.filter((p) => p.verification_tier === propFilter);
   const filteredPayments = (payments || []).filter((p) => {
     if (payFilter === 'pending') return p.payment_status === 'pending';
+    if (payFilter === 'listing_fee') return p.is_listing_fee;
     if (payFilter === 'premium') return p.is_premium;
     if (payFilter === 'booking') return p.is_booking_payment;
     if (payFilter === 'verified_property') return p.is_verified_property;
@@ -1138,23 +1203,38 @@ Pages.admin = async function () {
 
         ${activeTab === 'props' ? `
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
-            ${['all', 'pending', 'verified', 'sample', 'rejected'].map((s) => `<button type="button" class="filter-pill ${propFilter === s ? 'active' : ''}" onclick="App.setAdminFilter('props', '${s}')">${capFirst(s)}</button>`).join('')}
+            ${[
+              ['all', 'All'],
+              ['pending', 'Pending'],
+              ['verified', 'Verified (Physical)'],
+              ['sample', 'Standard'],
+              ['rejected', 'Rejected'],
+            ].map(([s, lbl]) => `<button type="button" class="filter-pill ${propFilter === s ? 'active' : ''}" onclick="App.setAdminFilter('props', '${s}')">${lbl}</button>`).join('')}
           </div>
           <div class="table-wrap"><table>
-            <thead><tr><th>Property</th><th>Owner</th><th>Rent</th><th>Availability</th><th>Tier</th><th>Admin Action</th></tr></thead>
-            <tbody>${filteredProps.map((p) => `
+            <thead><tr><th>Property</th><th>Owner</th><th>Rent</th><th>Listing Fee (₹1,000)</th><th>Tier &amp; Status</th><th>Admin Action</th></tr></thead>
+            <tbody>${filteredProps.map((p) => {
+              const lp = p.latest_listing_payment;
+              const lpSt = lp ? (lp.display_status || lp.payment_status) : '';
+              return `
               <tr>
                 <td><a href="#/property/${p.id}" style="font-weight:700;">${esc(p.title)}</a><div class="form-hint">${esc(p.locality)} · ${esc(p.property_type)}</div></td>
                 <td>${esc(p.owner_name)}<div class="form-hint">${esc(p.owner_email)}</div></td>
                 <td>${formatINR(p.rent_monthly)}</td>
-                <td><span class="badge ${badgeClassForStatus(p.availability)}">${esc(p.availability)}</span></td>
-                <td><span class="badge ${badgeClassForStatus(p.verification_tier)}">${formatStatusLabel(p.verification_tier)}</span></td>
+                <td>${lp
+                  ? `<span class="badge ${badgeClassForStatus(lpSt)}">${lpSt === 'paid' ? 'Paid' : formatStatusLabel(lpSt)}</span><div class="form-hint">${esc(lp.payment_method)} · ${esc(lp.receipt_number)}</div>`
+                  : `<span class="form-hint">${['verified', 'sample'].includes(p.verification_tier) ? 'Seeded / Approved' : '—'}</span>`}</td>
+                <td>
+                  <span class="badge ${badgeClassForStatus(p.verification_tier)}">${p.verification_tier === 'verified' ? `${Icons.shieldCheck(10)} Verified (Physical)` : formatStatusLabel(p.verification_tier)}</span>
+                  <div class="form-hint">${esc(p.availability)}</div>
+                </td>
                 <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
-                  ${p.verification_tier !== 'verified' ? `<button type="button" class="btn btn-mint btn-sm" onclick="App.verifyProperty(${p.id}, 'verified')">Approve</button>` : ''}
-                  ${p.verification_tier !== 'sample' ? `<button type="button" class="btn btn-outline btn-sm" onclick="App.verifyProperty(${p.id}, 'sample')">Set Sample</button>` : ''}
+                  ${p.verification_tier !== 'verified' ? `<button type="button" class="btn btn-mint btn-sm" onclick="App.verifyProperty(${p.id}, 'verified')">Accept as Verified</button>` : ''}
+                  ${p.verification_tier !== 'sample' ? `<button type="button" class="btn btn-outline btn-sm" onclick="App.verifyProperty(${p.id}, 'sample')">Accept as Standard</button>` : ''}
                   ${p.verification_tier !== 'rejected' ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.verifyProperty(${p.id}, 'rejected')">Reject</button>` : ''}
                 </div></td>
-              </tr>`).join('')}</tbody>
+              </tr>`;
+            }).join('')}</tbody>
           </table></div>` : ''}
 
         ${activeTab === 'reviews' ? `
@@ -1193,28 +1273,31 @@ Pages.admin = async function () {
             ${[
               ['all', 'All'],
               ['pending', 'Pending'],
-              ['premium', 'Premium → Admin'],
+              ['listing_fee', 'Listing Fee (₹1,000)'],
               ['booking', 'Tenant → Owner'],
               ['verified_property', 'Verified Property'],
+              ['premium', 'Tenant Premium'],
             ].map(([val, lbl]) => `<button type="button" class="filter-pill ${payFilter === val ? 'active' : ''}" onclick="App.setAdminFilter('payments', '${val}')">${lbl}</button>`).join('')}
           </div>
           <div class="table-wrap"><table>
             <thead><tr><th>Payer &amp; Recipient</th><th>Type &amp; Receipt</th><th>Amount &amp; Method</th><th>Status</th><th>Date</th><th>Admin Decision</th></tr></thead>
             <tbody>${filteredPayments.length > 0 ? filteredPayments.map((p) => {
               const st = p.display_status || p.payment_status;
-              const typeBadge = p.is_premium
-                ? '<span class="badge badge-crimson" style="font-size:0.64rem;padding:2px 6px;">Premium → Admin</span>'
-                : p.is_verified_property
-                  ? '<span class="badge badge-available" style="font-size:0.64rem;padding:2px 6px;">Verified Property</span>'
-                  : p.is_booking_payment
-                    ? '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Tenant → Owner</span>'
-                    : '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Plan</span>';
+              const typeBadge = p.is_listing_fee
+                ? '<span class="badge badge-crimson" style="font-size:0.64rem;padding:2px 6px;">Listing Fee → Admin</span>'
+                : p.is_premium
+                  ? '<span class="badge badge-crimson" style="font-size:0.64rem;padding:2px 6px;">Tenant Premium</span>'
+                  : p.is_verified_property
+                    ? '<span class="badge badge-available" style="font-size:0.64rem;padding:2px 6px;">Verified Property</span>'
+                    : p.is_booking_payment
+                      ? '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Tenant → Owner</span>'
+                      : '<span class="badge badge-neutral" style="font-size:0.64rem;padding:2px 6px;">Plan</span>';
               return `
                 <tr>
                   <td>
                     <strong>${esc(p.user_name)}</strong> <span class="form-hint">(${capFirst(p.user_role)})</span>
                     <div class="form-hint">${esc(p.user_email)}</div>
-                    <div class="form-hint">To: <strong>${p.is_premium ? 'Admin (RentTrust)' : esc(p.owner_name || 'Owner')}</strong>${p.property_title ? ` · ${esc(p.property_title)}` : ''}</div>
+                    <div class="form-hint">To: <strong>${p.is_premium || p.is_listing_fee ? 'Admin (RentTrust)' : esc(p.owner_name || 'Owner')}</strong>${p.property_title ? ` · ${esc(p.property_title)}` : ''}</div>
                   </td>
                   <td>${typeBadge}<div><strong>${esc(p.receipt_number)}</strong></div><div class="form-hint">${esc(p.transaction_ref)}</div></td>
                   <td><strong>${formatINR(p.amount_inr)}</strong><div class="form-hint">${esc(p.payment_method || '—')}</div></td>
@@ -1222,8 +1305,12 @@ Pages.admin = async function () {
                   <td class="form-hint" style="white-space:nowrap;">${formatDate(p.created_at)}</td>
                   <td><div style="display:flex;gap:6px;flex-wrap:wrap;">
                     ${p.payment_status === 'pending'
-                      ? `<button type="button" class="btn btn-mint btn-sm" onclick="App.decideAdminPayment(${p.id}, 'accept')">Accept Payment</button>
-                         <button type="button" class="btn btn-danger btn-sm" onclick="App.decideAdminPayment(${p.id}, 'reject')">Reject Payment</button>`
+                      ? (p.is_listing_fee
+                        ? `<button type="button" class="btn btn-mint btn-sm" onclick="App.decideAdminPayment(${p.id}, 'accept', 'verified')">Accept · Verified</button>
+                           <button type="button" class="btn btn-outline btn-sm" onclick="App.decideAdminPayment(${p.id}, 'accept', 'sample')">Accept · Standard</button>
+                           <button type="button" class="btn btn-danger btn-sm" onclick="App.decideAdminPayment(${p.id}, 'reject')">Reject</button>`
+                        : `<button type="button" class="btn btn-mint btn-sm" onclick="App.decideAdminPayment(${p.id}, 'accept')">Accept Payment</button>
+                           <button type="button" class="btn btn-danger btn-sm" onclick="App.decideAdminPayment(${p.id}, 'reject')">Reject Payment</button>`)
                       : `<button type="button" class="btn btn-outline btn-sm" onclick="App.openReceiptModalById(${p.id})">Receipt</button>`}
                   </div></td>
                 </tr>`;

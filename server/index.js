@@ -869,10 +869,15 @@ app.get('/api/properties', asyncRoute(async (req, res) => {
   if (furnishing && furnishing !== 'All') { conditions.push('p.furnishing = ?'); params.push(String(furnishing)); }
   if (availability && availability !== 'All') { conditions.push('p.availability = ?'); params.push(String(availability)); }
   if (tier && tier !== 'all') {
+    if (!req.user || req.user.role !== 'admin') {
+      if (['pending', 'rejected'].includes(String(tier))) {
+        return res.json({ properties: [], total: 0 });
+      }
+    }
     conditions.push('p.verification_tier = ?');
     params.push(String(tier));
   } else if (!req.user || req.user.role !== 'admin') {
-    conditions.push("p.verification_tier != 'rejected'");
+    conditions.push("p.verification_tier IN ('verified', 'sample')");
   }
   if (min_rent !== undefined && min_rent !== '' && !Number.isNaN(Number(min_rent))) {
     conditions.push('p.rent_monthly >= ?'); params.push(Number(min_rent));
@@ -1451,24 +1456,30 @@ function validateAndFormatOnlineMethod(body) {
   return { method, detailLabel: `Bank: ${detail.slice(0, 40)}` };
 }
 
+const LISTING_FEE_INR = 1000;
+
 function enrichPaymentRow(row) {
   if (!row) return row;
   const bookingId = parseBookingId(row.plan_name);
   const propertyId = parsePropertyId(row.billing_cycle);
   const { base, note } = splitPaymentNote(row.description);
+  const isListingFee = row.plan_name === 'listing_fee';
   const isPremium = row.plan_name === 'premium' && (row.record_type === 'subscription' || row.record_type === 'payment');
   const isBookingPayment = bookingId !== null;
-  const paymentCategory = isBookingPayment
-    ? (row.property_verification_tier === 'verified' ? 'verified_property' : 'booking')
-    : isPremium
-      ? 'premium'
-      : 'plan';
+  const paymentCategory = isListingFee
+    ? 'listing_fee'
+    : isBookingPayment
+      ? (row.property_verification_tier === 'verified' ? 'verified_property' : 'booking')
+      : isPremium
+        ? 'premium'
+        : 'plan';
   return {
     ...row,
     booking_id: bookingId,
     property_id: propertyId,
     description_clean: base,
     decision_note: note,
+    is_listing_fee: isListingFee,
     is_premium: isPremium,
     is_booking_payment: isBookingPayment,
     is_verified_property: row.property_verification_tier === 'verified',
@@ -1492,15 +1503,21 @@ app.get('/api/payments', requireAuth, asyncRoute(async (req, res) => {
   const records = rows.map(enrichPaymentRow);
   res.json({
     current_plan: req.user.subscription_plan || 'standard',
-    plans: req.user.role === 'owner' ? PLANS.owner : PLANS.tenant,
+    plans: req.user.role === 'owner' ? [] : PLANS.tenant,
+    listing_fee_inr: LISTING_FEE_INR,
     records,
   });
 }));
 
-// Premium subscription checkout -> ONLINE ONLY fake/demo payment, waits for Admin Accept/Reject before unlocking Premium
+// Premium subscription checkout -> Tenant only (Owners pay ₹1,000 per property listing instead of Standard/Premium plans!)
 app.post('/api/subscriptions/upgrade', requireRole('tenant', 'owner'), asyncRoute(async (req, res) => {
+  if (req.user.role === 'owner') {
+    return res.status(400).json({
+      error: `Owners do not pay for Standard or Premium plans. Pay the ₹${LISTING_FEE_INR.toLocaleString('en-IN')} listing fee when submitting each property.`,
+    });
+  }
   const targetPlan = req.body?.plan_name === 'standard' ? 'standard' : 'premium';
-  const planList = req.user.role === 'owner' ? PLANS.owner : PLANS.tenant;
+  const planList = PLANS.tenant;
   const plan = planList.find((p) => p.id === targetPlan) || planList[0];
   const now = new Date();
   const nowSql = toSqlDate(now);
@@ -1751,13 +1768,22 @@ app.patch('/api/admin/payments/:id/decision', requireRole('admin'), asyncRoute(a
     return res.status(400).json({ error: `This payment has already been marked ${payment.payment_status}.` });
   }
 
+  const isListingFee = payment.plan_name === 'listing_fee';
+  const propertyId = parsePropertyId(payment.billing_cycle);
+  const rawListingTier = String(req.body?.listing_tier || '').toLowerCase();
+  const listingTier = rawListingTier === 'verified' ? 'verified' : 'sample';
   const isPremium = payment.record_type === 'subscription' && payment.plan_name === 'premium';
   const nextPaymentStatus = decision === 'accept' ? 'paid' : 'failed';
   const nextSubStatus = decision === 'accept' ? (isPremium ? 'active' : 'accepted') : 'rejected';
   const validUntil = (isPremium && decision === 'accept')
     ? toSqlDate(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000))
     : null;
-  const updatedDesc = appendPaymentNote(payment.description, note || (decision === 'accept' ? `Accepted by admin ${req.user.name}` : ''));
+  const defaultAcceptNote = isListingFee
+    ? (listingTier === 'verified'
+      ? 'Physically verified by RentTrust Admin — direct verified booking enabled.'
+      : 'Approved as Standard listing (not physically inspected yet).')
+    : `Accepted by admin ${req.user.name}`;
+  const updatedDesc = appendPaymentNote(payment.description, note || (decision === 'accept' ? defaultAcceptNote : ''));
   const nowSql = toSqlDate(new Date());
 
   await withTransaction(async (tx) => {
@@ -1768,10 +1794,34 @@ app.patch('/api/admin/payments/:id/decision', requireRole('admin'), asyncRoute(a
     if (isPremium && decision === 'accept') {
       await tx.execute('UPDATE users SET subscription_plan = ?, updated_at = ? WHERE id = ?', ['premium', nowSql, payment.user_id]);
     }
+    if (isListingFee && propertyId) {
+      if (decision === 'accept') {
+        await tx.execute(
+          "UPDATE properties SET verification_tier = ?, availability = 'Available', verification_note = ?, updated_at = ? WHERE id = ?",
+          [listingTier, note || defaultAcceptNote, nowSql, propertyId]
+        );
+      } else {
+        await tx.execute(
+          "UPDATE properties SET verification_tier = 'rejected', availability = 'Unavailable', verification_note = ?, updated_at = ? WHERE id = ?",
+          [note, nowSql, propertyId]
+        );
+      }
+    }
   });
 
-  if (isPremium) {
-    const link = payment.payer_role === 'owner' ? '#/owner/premium' : '#/dashboard/premium';
+  if (isListingFee) {
+    const tierLabel = listingTier === 'verified' ? 'Verified (Physically Inspected)' : 'Standard';
+    await createNotification(
+      payment.user_id,
+      'verification',
+      decision === 'accept' ? `Property Approved as ${tierLabel}!` : 'Property Listing Rejected — Remake Payment',
+      decision === 'accept'
+        ? `Your ₹${LISTING_FEE_INR.toLocaleString('en-IN')} listing fee (${payment.receipt_number}) was accepted! "${payment.property_title || 'Your property'}" is now LIVE as ${tierLabel}.${note ? ` Note: ${note}` : ''}`
+        : `Admin rejected your listing request and ₹${LISTING_FEE_INR.toLocaleString('en-IN')} fee (${payment.receipt_number}) for "${payment.property_title || 'property'}". Reason: ${note}. You can remake the ₹1,000 payment from My Properties.`,
+      '#/owner/properties'
+    );
+  } else if (isPremium) {
+    const link = payment.payer_role === 'owner' ? '#/owner/payments' : '#/dashboard/premium';
     await createNotification(
       payment.user_id,
       'payment',
@@ -1802,8 +1852,14 @@ app.patch('/api/admin/payments/:id/decision', requireRole('admin'), asyncRoute(a
     }
   }
 
-  await logAudit(req.user.id, `ADMIN_PAYMENT_${decision.toUpperCase()}ED`, 'payment', paymentId, `${payment.receipt_number} (${isPremium ? 'premium' : 'booking'}) ₹${payment.amount_inr} ${decision}ed. ${note}`);
-  res.json({ ok: true, payment_status: nextPaymentStatus, subscription_status: nextSubStatus });
+  await logAudit(
+    req.user.id,
+    `ADMIN_PAYMENT_${decision.toUpperCase()}ED`,
+    'payment',
+    paymentId,
+    `${payment.receipt_number} (${isListingFee ? `listing_fee:${listingTier}` : isPremium ? 'premium' : 'booking'}) ₹${payment.amount_inr} ${decision}ed. ${note}`
+  );
+  res.json({ ok: true, payment_status: nextPaymentStatus, subscription_status: nextSubStatus, listing_tier: isListingFee && decision === 'accept' ? listingTier : null });
 }));
 
 // =======================
@@ -1975,14 +2031,21 @@ app.get('/api/owner/dashboard', requireRole('owner'), asyncRoute(async (req, res
     `, [req.user.id]),
   ]);
 
+  const verifications = rawVerifications.map(formatVerificationRow);
+  const enrichedPayments = payments.map(enrichPaymentRow);
+  const incomingPayments = rawIncomingPayments.map(enrichPaymentRow);
+  const latestListingPayByProp = new Map();
+  for (const pay of enrichedPayments) {
+    if (pay.is_listing_fee && pay.property_id && !latestListingPayByProp.has(pay.property_id)) {
+      latestListingPayByProp.set(pay.property_id, pay);
+    }
+  }
   const properties = rawProperties.map((p) => ({
     ...p,
     amenities: safeParseAmenities(p.amenities_json),
     avg_rating: p.avg_rating ? Number(Number(p.avg_rating).toFixed(1)) : null,
+    latest_listing_payment: latestListingPayByProp.get(p.id) || null,
   }));
-  const verifications = rawVerifications.map(formatVerificationRow);
-  const enrichedPayments = payments.map(enrichPaymentRow);
-  const incomingPayments = rawIncomingPayments.map(enrichPaymentRow);
 
   res.json({
     user: sanitizeUser(req.user),
@@ -2003,7 +2066,8 @@ app.get('/api/owner/dashboard', requireRole('owner'), asyncRoute(async (req, res
     unread_notifications: notifications.filter((n) => !n.is_read).length,
     payments: enrichedPayments,
     incoming_payments: incomingPayments,
-    plans: PLANS.owner,
+    plans: [],
+    listing_fee_inr: LISTING_FEE_INR,
   });
 }));
 
@@ -2031,6 +2095,19 @@ app.post('/api/owner/properties', requireRole('owner', 'admin'), (req, res, next
   if (!VALID_FURNISHING.has(furnishing)) return res.status(400).json({ error: 'Invalid furnishing option.' });
   if (Number.isNaN(rentMonthly) || rentMonthly < 1000) return res.status(400).json({ error: 'Monthly rent must be at least ₹1,000.' });
 
+  // Owners MUST pay the ₹1,000 online listing fee to Admin before submitting a property.
+  let validatedPay = null;
+  if (req.user.role === 'owner') {
+    const rawMethod = String(b.payment_method || '').trim();
+    if (/cash/i.test(rawMethod)) {
+      return res.status(400).json({ error: `Property listing fee (₹${LISTING_FEE_INR.toLocaleString('en-IN')}) accepts online payments only (UPI, Card, or Net Banking).` });
+    }
+    validatedPay = validateAndFormatOnlineMethod(b);
+    if (validatedPay.error) {
+      return res.status(400).json({ error: `Complete the ₹${LISTING_FEE_INR.toLocaleString('en-IN')} listing fee payment: ${validatedPay.error}` });
+    }
+  }
+
   const defaultImages = {
     '1RK': '/assets/studio_1rk.jpg',
     Studio: '/assets/studio_1rk.jpg',
@@ -2043,36 +2120,129 @@ app.post('/api/owner/properties', requireRole('owner', 'admin'), (req, res, next
   };
   const imageUrl = req.file ? `/uploads/properties/${req.file.filename}` : (defaultImages[propertyType] || '/assets/apartment_1bhk.jpg');
   const amenities = String(b.amenities || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 15);
-  const requestVerification = b.request_verification === 'true' || b.request_verification === true;
-  const tier = requestVerification ? 'pending' : 'sample';
-  const note = requestVerification ? 'Submitted for RentTrust property verification review.' : '';
+  const isOwnerSubmit = req.user.role === 'owner';
+  const tier = isOwnerSubmit ? 'pending' : (b.request_verification === 'true' || b.request_verification === true ? 'pending' : 'sample');
+  const availability = isOwnerSubmit ? 'Unavailable' : (b.availability === 'Unavailable' ? 'Unavailable' : 'Available');
+  const note = isOwnerSubmit
+    ? `Listing fee ₹${LISTING_FEE_INR.toLocaleString('en-IN')} paid online — awaiting Admin review & physical verification decision (Verified or Standard).`
+    : 'Created by Admin.';
   const now = toSqlDate(new Date());
   const slug = await slugifyUnique(title);
+  const txnRef = `TXN-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const receipt = `RT-LST-${Math.floor(100000 + Math.random() * 900000)}`;
 
-  const result = await execute(
-    `INSERT INTO properties (
-      owner_id, title, slug, locality, city, address, category, property_type,
-      furnishing, rent_monthly, deposit, area_sqft, bedrooms, bathrooms,
-      floor_info, preferred_tenant, availability, verification_tier, verification_note,
-      image_url, description, amenities_json, contact_phone, contact_email, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, 'Pune', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      req.user.id, title, slug, locality, address, category, propertyType, furnishing,
-      Math.round(rentMonthly), Math.max(0, Math.round(deposit || 0)), Math.max(80, Number(b.area_sqft) || 450),
-      Math.max(1, Number(b.bedrooms) || 1), Math.max(1, Number(b.bathrooms) || 1),
-      String(b.floor_info || '2nd of 4 floors').trim(), String(b.preferred_tenant || 'Any').trim(),
-      b.availability === 'Unavailable' ? 'Unavailable' : 'Available', tier, note, imageUrl,
-      String(b.description || `${propertyType} rental in ${locality}, Pune.`).trim(), JSON.stringify(amenities),
-      String(b.contact_phone || req.user.phone || '').trim(), String(b.contact_email || req.user.email || '').trim(), now, now,
-    ]
-  );
+  const { created, paymentRec } = await withTransaction(async (tx) => {
+    const result = await tx.execute(
+      `INSERT INTO properties (
+        owner_id, title, slug, locality, city, address, category, property_type,
+        furnishing, rent_monthly, deposit, area_sqft, bedrooms, bathrooms,
+        floor_info, preferred_tenant, availability, verification_tier, verification_note,
+        image_url, description, amenities_json, contact_phone, contact_email, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'Pune', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        req.user.id, title, slug, locality, address, category, propertyType, furnishing,
+        Math.round(rentMonthly), Math.max(0, Math.round(deposit || 0)), Math.max(80, Number(b.area_sqft) || 450),
+        Math.max(1, Number(b.bedrooms) || 1), Math.max(1, Number(b.bathrooms) || 1),
+        String(b.floor_info || '2nd of 4 floors').trim(), String(b.preferred_tenant || 'Any').trim(),
+        availability, tier, note, imageUrl,
+        String(b.description || `${propertyType} rental in ${locality}, Pune.`).trim(), JSON.stringify(amenities),
+        String(b.contact_phone || req.user.phone || '').trim(), String(b.contact_email || req.user.email || '').trim(), now, now,
+      ]
+    );
+    const propId = Number(result.insertId);
+    const propRow = await tx.queryOne('SELECT * FROM properties WHERE id = ?', [propId]);
+    let payRow = null;
+    if (isOwnerSubmit && validatedPay) {
+      const desc = `Property listing fee (₹${LISTING_FEE_INR.toLocaleString('en-IN')}) for "${title.slice(0, 90)}" (Demo Online · ${validatedPay.detailLabel})`.slice(0, 350);
+      const insPay = await tx.execute(
+        `INSERT INTO subscriptions_payments (user_id, record_type, plan_name, billing_cycle, subscription_status, amount_inr, payment_method, payment_status, transaction_ref, receipt_number, description, valid_until, created_at)
+         VALUES (?, 'payment', 'listing_fee', ?, 'pending_admin', ?, ?, 'pending', ?, ?, ?, NULL, ?)`,
+        [req.user.id, `property:${propId}`, LISTING_FEE_INR, validatedPay.method, txnRef, receipt, desc, now]
+      );
+      payRow = await tx.queryOne('SELECT * FROM subscriptions_payments WHERE id = ?', [Number(insPay.insertId)]);
+    }
+    return { created: propRow, paymentRec: payRow };
+  });
 
-  const created = await queryOne('SELECT * FROM properties WHERE id = ?', [Number(result.insertId)]);
-  if (tier === 'pending') {
-    await notifyAdmins('verification', 'New Property Verification Request', `${req.user.name} submitted "${title}" for property verification.`, '#/admin');
+  if (isOwnerSubmit && paymentRec) {
+    await notifyAdmins(
+      'payment',
+      'New Property Listing Fee (₹1,000)',
+      `${req.user.name} listed "${title}" (${locality}) with ₹${LISTING_FEE_INR.toLocaleString('en-IN')} fee (${receipt}). Review & accept as Verified (Physical) or Standard, or Reject.`,
+      '#/admin'
+    );
+    await createNotification(
+      req.user.id,
+      'payment',
+      'Property Submitted — Listing Fee Pending Admin',
+      `Your ₹${LISTING_FEE_INR.toLocaleString('en-IN')} listing fee (${receipt}) for "${title}" was sent to Admin. Once accepted, Admin will publish it as Verified or Standard.`,
+      '#/owner/properties'
+    );
   }
-  await logAudit(req.user.id, 'PROPERTY_CREATE', 'property', created.id, `Listed "${title}" in ${locality} (${tier})`);
-  res.status(201).json({ property: { ...created, amenities } });
+  await logAudit(req.user.id, 'PROPERTY_CREATE', 'property', created.id, `Listed "${title}" in ${locality} (${tier})${paymentRec ? ` with listing fee ${receipt}` : ''}`);
+  res.status(201).json({
+    property: { ...created, amenities, latest_listing_payment: paymentRec ? enrichPaymentRow(paymentRec) : null },
+    payment: paymentRec ? enrichPaymentRow(paymentRec) : null,
+    message: paymentRec
+      ? `Property submitted with ₹${LISTING_FEE_INR.toLocaleString('en-IN')} listing fee (${receipt}). Waiting for Admin to accept as Verified (Physical) or Standard!`
+      : 'Property published!',
+  });
+}));
+
+// Remake ₹1,000 online listing fee after Admin rejection
+app.post('/api/owner/properties/:id/pay-listing', requireRole('owner'), asyncRoute(async (req, res) => {
+  const propId = Number(req.params.id);
+  const prop = await queryOne('SELECT * FROM properties WHERE id = ? AND owner_id = ?', [propId, req.user.id]);
+  if (!prop) return res.status(404).json({ error: 'Property not found.' });
+  if (['verified', 'sample'].includes(prop.verification_tier)) {
+    return res.status(400).json({ error: 'This property is already approved and live.' });
+  }
+  const existingPending = await queryOne(
+    `SELECT id FROM subscriptions_payments
+     WHERE user_id = ? AND plan_name = 'listing_fee' AND billing_cycle = ? AND payment_status = 'pending'
+     LIMIT 1`,
+    [req.user.id, `property:${propId}`]
+  );
+  if (existingPending) {
+    return res.status(409).json({ error: 'A listing fee payment is already pending Admin review for this property.' });
+  }
+  const rawMethod = String(req.body?.payment_method || '').trim();
+  if (/cash/i.test(rawMethod)) {
+    return res.status(400).json({ error: `Listing fee (₹${LISTING_FEE_INR.toLocaleString('en-IN')}) accepts online payments only.` });
+  }
+  const validatedPay = validateAndFormatOnlineMethod(req.body);
+  if (validatedPay.error) return res.status(400).json({ error: validatedPay.error });
+
+  const now = toSqlDate(new Date());
+  const txnRef = `TXN-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const receipt = `RT-LST-${Math.floor(100000 + Math.random() * 900000)}`;
+  const desc = `Property listing fee (₹${LISTING_FEE_INR.toLocaleString('en-IN')}) for "${prop.title.slice(0, 90)}" (Demo Online · ${validatedPay.detailLabel})`.slice(0, 350);
+
+  const paymentRec = await withTransaction(async (tx) => {
+    await tx.execute(
+      "UPDATE properties SET verification_tier = 'pending', availability = 'Unavailable', verification_note = ?, updated_at = ? WHERE id = ?",
+      [`Listing fee ₹${LISTING_FEE_INR.toLocaleString('en-IN')} resubmitted (${receipt}) — pending Admin review.`, now, propId]
+    );
+    const ins = await tx.execute(
+      `INSERT INTO subscriptions_payments (user_id, record_type, plan_name, billing_cycle, subscription_status, amount_inr, payment_method, payment_status, transaction_ref, receipt_number, description, valid_until, created_at)
+       VALUES (?, 'payment', 'listing_fee', ?, 'pending_admin', ?, ?, 'pending', ?, ?, ?, NULL, ?)`,
+      [req.user.id, `property:${propId}`, LISTING_FEE_INR, validatedPay.method, txnRef, receipt, desc, now]
+    );
+    return tx.queryOne('SELECT * FROM subscriptions_payments WHERE id = ?', [Number(ins.insertId)]);
+  });
+
+  await notifyAdmins(
+    'payment',
+    'Resubmitted Listing Fee (₹1,000)',
+    `${req.user.name} resubmitted ₹${LISTING_FEE_INR.toLocaleString('en-IN')} (${receipt}) for "${prop.title}". Accept as Verified or Standard, or Reject.`,
+    '#/admin'
+  );
+  await logAudit(req.user.id, 'LISTING_FEE_RESUBMITTED', 'payment', paymentRec.id, `Property #${propId} listing fee resubmitted (${receipt})`);
+  res.status(201).json({
+    ok: true,
+    payment: enrichPaymentRow(paymentRec),
+    message: `Listing fee ₹${LISTING_FEE_INR.toLocaleString('en-IN')} (${receipt}) resubmitted to Admin!`,
+  });
 }));
 
 app.patch('/api/owner/properties/:id', requireRole('owner', 'admin'), asyncRoute(async (req, res) => {
@@ -2101,7 +2271,12 @@ app.patch('/api/owner/properties/:id', requireRole('owner', 'admin'), asyncRoute
     updates.push('property_type = ?'); params.push(b.property_type);
   }
   if (b.address !== undefined && String(b.address).trim()) { updates.push('address = ?'); params.push(String(b.address).trim()); }
-  if (b.availability !== undefined && ['Available', 'Unavailable'].includes(b.availability)) { updates.push('availability = ?'); params.push(b.availability); }
+  if (b.availability !== undefined && ['Available', 'Unavailable'].includes(b.availability)) {
+    if (req.user.role === 'owner' && b.availability === 'Available' && ['pending', 'rejected'].includes(existing.verification_tier)) {
+      return res.status(400).json({ error: 'Admin must approve your property listing before it can be marked Available.' });
+    }
+    updates.push('availability = ?'); params.push(b.availability);
+  }
   if (b.rent_monthly !== undefined) {
     const r = Number(b.rent_monthly);
     if (Number.isNaN(r) || r < 1000) return res.status(400).json({ error: 'Monthly rent must be at least ₹1,000.' });
@@ -2118,9 +2293,10 @@ app.patch('/api/owner/properties/:id', requireRole('owner', 'admin'), asyncRoute
   }
   if (b.description !== undefined) { updates.push('description = ?'); params.push(String(b.description).trim()); }
   if (b.furnishing !== undefined && VALID_FURNISHING.has(b.furnishing)) { updates.push('furnishing = ?'); params.push(b.furnishing); }
-  if (b.request_verification === true && existing.verification_tier !== 'verified') {
+  if (b.request_verification === true && existing.verification_tier === 'sample') {
     updates.push("verification_tier = 'pending'");
-    updates.push('verification_note = ?'); params.push('Submitted for RentTrust admin verification.');
+    updates.push('verification_note = ?'); params.push('Owner requested physical inspection upgrade to Verified.');
+    await notifyAdmins('verification', 'Physical Verification Upgrade Requested', `${req.user.name} requested physical inspection for "${existing.title}" to upgrade from Standard to Verified.`, '#/admin');
   }
 
   if (updates.length === 0) return res.status(400).json({ error: 'No valid fields to update.' });
@@ -2248,6 +2424,16 @@ app.get('/api/admin/overview', requireRole('admin'), asyncRoute(async (req, res)
 
   const verifications = rawVerifications.map(formatVerificationRow);
   const enrichedPayments = payments.map(enrichPaymentRow);
+  const latestListingByProp = new Map();
+  for (const pay of enrichedPayments) {
+    if (pay.is_listing_fee && pay.property_id && !latestListingByProp.has(pay.property_id)) {
+      latestListingByProp.set(pay.property_id, pay);
+    }
+  }
+  const propertiesWithFee = properties.map((p) => ({
+    ...p,
+    latest_listing_payment: latestListingByProp.get(p.id) || null,
+  }));
 
   const stats = {
     total_users: users.length,
@@ -2273,7 +2459,7 @@ app.get('/api/admin/overview', requireRole('admin'), asyncRoute(async (req, res)
     tenant_verifications: verifications.filter((v) => v.role === 'tenant'),
     owner_verifications: verifications.filter((v) => v.role === 'owner'),
     tenancy_proofs: tenancyProofs,
-    properties,
+    properties: propertiesWithFee,
     bookings,
     users,
     reviews,
@@ -2416,11 +2602,62 @@ app.patch('/api/admin/properties/:id/verify', requireRole('admin'), asyncRoute(a
   }
   const prop = await queryOne('SELECT * FROM properties WHERE id = ?', [propId]);
   if (!prop) return res.status(404).json({ error: 'Property not found.' });
-  const note = String(verification_note || '').trim().slice(0, 500);
-  await execute('UPDATE properties SET verification_tier = ?, verification_note = ?, updated_at = ? WHERE id = ?', [verification_tier, note, toSqlDate(new Date()), propId]);
-  await createNotification(prop.owner_id, 'verification', `Property Listing: ${verification_tier}`, `"${prop.title}" was marked ${verification_tier}.${note ? ` ${note}` : ''}`, '#/owner/properties');
-  await logAudit(req.user.id, 'PROPERTY_VERIFY', 'property', propId, `Set "${prop.title}" tier to ${verification_tier}. ${note}`);
-  res.json({ ok: true, verification_tier });
+  const rawNote = String(verification_note || '').trim().slice(0, 500);
+  if (verification_tier === 'rejected' && !rawNote) {
+    return res.status(400).json({ error: 'Please provide a reason when rejecting a property listing.' });
+  }
+  const defaultNote = verification_tier === 'verified'
+    ? 'Physically verified by RentTrust Admin — direct verified booking enabled.'
+    : verification_tier === 'sample'
+      ? 'Approved as Standard listing (not physically inspected yet).'
+      : '';
+  const note = rawNote || defaultNote;
+  const nowSql = toSqlDate(new Date());
+
+  await withTransaction(async (tx) => {
+    const nextAvail = verification_tier === 'rejected'
+      ? 'Unavailable'
+      : ['pending', 'rejected'].includes(prop.verification_tier)
+        ? 'Available'
+        : prop.availability;
+    await tx.execute(
+      'UPDATE properties SET verification_tier = ?, availability = ?, verification_note = ?, updated_at = ? WHERE id = ?',
+      [verification_tier, nextAvail, note, nowSql, propId]
+    );
+
+    if (['verified', 'sample', 'rejected'].includes(verification_tier)) {
+      const pendingFee = await tx.queryOne(
+        "SELECT * FROM subscriptions_payments WHERE plan_name = 'listing_fee' AND billing_cycle = ? AND payment_status = 'pending' ORDER BY id DESC LIMIT 1",
+        [`property:${propId}`]
+      );
+      if (pendingFee) {
+        const nextPayStatus = verification_tier === 'rejected' ? 'failed' : 'paid';
+        const nextSubStatus = verification_tier === 'rejected' ? 'rejected' : 'accepted';
+        const updatedDesc = appendPaymentNote(pendingFee.description, note);
+        await tx.execute(
+          'UPDATE subscriptions_payments SET payment_status = ?, subscription_status = ?, description = ? WHERE id = ?',
+          [nextPayStatus, nextSubStatus, updatedDesc, pendingFee.id]
+        );
+      }
+    }
+  });
+
+  const tierLabel = verification_tier === 'verified'
+    ? 'Verified (Physically Inspected)'
+    : verification_tier === 'sample'
+      ? 'Standard'
+      : verification_tier === 'rejected'
+        ? 'Rejected'
+        : 'Pending';
+  const notifTitle = verification_tier === 'rejected'
+    ? 'Property Listing Rejected — Remake Payment'
+    : `Property Live as ${tierLabel}!`;
+  const notifMsg = verification_tier === 'rejected'
+    ? `"${prop.title}" was rejected. Reason: ${note}. You can remake the ₹${LISTING_FEE_INR.toLocaleString('en-IN')} listing payment from My Properties.`
+    : `"${prop.title}" is now published as ${tierLabel}!${note ? ` ${note}` : ''}`;
+  await createNotification(prop.owner_id, 'verification', notifTitle, notifMsg, '#/owner/properties');
+  await logAudit(req.user.id, 'PROPERTY_VERIFY', 'property', propId, `Set "${prop.title}" tier to ${tierLabel}. ${note}`);
+  res.json({ ok: true, verification_tier, label: tierLabel });
 }));
 
 app.patch('/api/admin/users/:id/status', requireRole('admin'), asyncRoute(async (req, res) => {
