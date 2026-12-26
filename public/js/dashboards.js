@@ -437,15 +437,23 @@ Pages.dashboard = async function (section = 'verification') {
         </div>
         ${reqs.length > 0 ? `
           <div class="table-wrap"><table>
-            <thead><tr><th>Property</th><th>Type &amp; Move-in</th><th>Booking Status</th><th>Payment</th><th>Owner Contact</th><th>Action</th></tr></thead>
+            <thead><tr><th>Property</th><th>Type &amp; Date</th><th>Booking &amp; Visit Status</th><th>Payment</th><th>Owner Contact</th><th>Action</th></tr></thead>
             <tbody>${reqs.map((r) => {
               const lp = r.latest_payment;
               const lpSt = lp ? (lp.display_status || lp.payment_status) : '';
+              const canReviewThis = u.verification_status === 'verified' && r.visit_status === 'visited' && !r.review_id;
               return `
               <tr>
                 <td><a href="#/property/${r.property_id}" style="font-weight:700;">${esc(r.property_title)}</a>${r.verification_tier === 'verified' ? ` <span class="badge badge-available" style="font-size:0.62rem;padding:1px 5px;">${Icons.shieldCheck(9)} Verified</span>` : ''}<div class="form-hint">${esc(r.locality)} · ${esc(r.property_type)} · ${formatINR(r.rent_monthly)}/mo</div></td>
                 <td>${capFirst(r.request_type)}<div class="form-hint">${esc(r.move_in_date || 'Flexible')} · ${r.duration_months} mo</div></td>
-                <td><span class="badge ${badgeClassForStatus(r.status)}">${formatStatusLabel(r.status)}</span>${r.owner_note ? `<div class="form-hint">${esc(r.owner_note)}</div>` : ''}</td>
+                <td>
+                  <span class="badge ${badgeClassForStatus(r.status)}">${formatStatusLabel(r.status)}</span>
+                  ${r.status === 'approved' && r.visit_status && r.visit_status !== 'none'
+                    ? `<div style="margin-top:4px;"><span class="badge ${badgeClassForStatus(r.visit_status)}">${formatStatusLabel(r.visit_status)}</span></div>
+                       ${r.visit_status === 'awaiting' ? `<div class="form-hint">Confirm by 10 AM IST (${esc(r.move_in_date)})</div>` : r.visit_status === 'missed' ? `<div class="form-hint" style="color:var(--red-700);">No review — cutoff passed</div>` : r.visit_status === 'not_visited' ? `<div class="form-hint" style="color:var(--red-700);">Reviews locked</div>` : ''}`
+                    : ''}
+                  ${(r.owner_note_clean || r.owner_note) ? `<div class="form-hint">${esc(r.owner_note_clean || r.owner_note)}</div>` : ''}
+                </td>
                 <td>${r.status !== 'approved'
                   ? `<span class="form-hint">—</span>`
                   : lp
@@ -461,7 +469,7 @@ Pages.dashboard = async function (section = 'verification') {
                           : lp && lpSt === 'rejected'
                             ? `<button type="button" class="btn btn-danger btn-sm" onclick="App.openPayForBooking(${r.id}, true)">Remake Payment</button>`
                             : `<button type="button" class="btn btn-primary btn-sm" onclick="App.openPayForBooking(${r.id}, false)">Pay Owner</button>`}
-                         ${!r.review_id ? `<a href="#/dashboard/reviews" class="btn btn-mint btn-sm">Review</a>` : ''}`
+                         ${canReviewThis ? `<a href="#/dashboard/reviews" class="btn btn-mint btn-sm">Review</a>` : ''}`
                       : `<a href="#/property/${r.property_id}" class="btn btn-outline btn-sm">Open</a>`}
                 </div></td>
               </tr>`;
@@ -528,10 +536,16 @@ Pages.dashboard = async function (section = 'verification') {
   } else if (active === 'reviews') {
     const eligible = data.eligible_review_properties || [];
     const reviews = data.reviews || [];
+    const profileVerified = u.verification_status === 'verified';
+    const hasConfirmedVisit = (data.bookings || []).some((b) => b.visit_status === 'visited');
     bodyHtml = `
       <div class="panel-card">
         <h2 style="margin:0 0 6px;font-size:1.15rem;">Submit a Review</h2>
-        <p class="form-hint" style="margin:0 0 14px;">Reviews are enabled only for properties where you have an approved booking or Admin-verified tenancy proof. New reviews undergo Admin moderation before publishing.</p>
+        <p class="form-hint" style="margin:0 0 12px;">Both requirements below are <strong>mandatory</strong> to review a property or owner. New reviews undergo Admin moderation before publishing.</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+          <span class="badge ${profileVerified ? 'badge-available' : 'badge-unavailable'}">${profileVerified ? '✓' : '○'} 1. Verified Tenant Profile</span>
+          <span class="badge ${hasConfirmedVisit ? 'badge-available' : 'badge-pending'}">${hasConfirmedVisit ? '✓' : '○'} 2. Owner-Confirmed Visit (by 10:00 AM IST on visit date)</span>
+        </div>
         ${eligible.length > 0 ? `
           <form id="dash-review-form" style="display:flex;flex-direction:column;gap:11px;max-width:600px;">
             <div class="form-grid-2">
@@ -576,7 +590,7 @@ Pages.dashboard = async function (section = 'verification') {
             <div class="field"><label>Property / Stay Comment</label><textarea name="comment" class="textarea" placeholder="Share your experience..." required></textarea></div>
             <div class="field"><label>Owner Review <span class="form-hint">(optional)</span></label><input name="owner_review" class="input" placeholder="e.g., Quick handover and transparent rules" /></div>
             <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start;">Submit for Moderation</button>
-          </form>` : `<div class="callout callout-amber">${Icons.lock(16)}<span>You don't have any eligible stays yet. Get a booking approved or tenancy proof verified to unlock reviews.</span></div>`}
+          </form>` : `<div class="callout callout-amber">${Icons.lock(16)}<span>${!profileVerified && !hasConfirmedVisit ? 'Complete both mandatory steps to unlock reviews: (1) verify your tenant profile in My Profile &amp; Verification, and (2) get the Owner to confirm you Visited by 10:00 AM IST on your selected visit date.' : !profileVerified ? 'Your visit is confirmed! Complete Identity Verification in <a href="#/dashboard/verification" style="font-weight:700;color:var(--crimson-600);">My Profile &amp; Verification</a> to unlock reviews.' : 'Your profile is verified, but no visit has been confirmed by the Owner yet. Reviews unlock only after the Owner confirms Visited by 10:00 AM IST on your selected visit date.'}</span></div>`}
       </div>
       <div class="panel-card">
         <h2 style="margin:0 0 12px;font-size:1.12rem;">My Reviews &amp; Ratings (${reviews.length})</h2>
@@ -829,20 +843,36 @@ Pages.owner = async function (section = 'dashboard') {
     const reqs = data.incoming_requests || [];
     bodyHtml = `
       <div class="panel-card">
-        <h2 style="margin:0 0 6px;font-size:1.15rem;">Booking Requests (${reqs.length})</h2>
-        <p class="form-hint" style="margin:0 0 14px;">Approving a <strong>tenancy</strong> booking automatically marks the property <strong>Unavailable</strong>.</p>
+        <h2 style="margin:0 0 6px;font-size:1.15rem;">Booking Requests &amp; Visit Confirmations (${reqs.length})</h2>
+        <p class="form-hint" style="margin:0 0 14px;">Approving a <strong>tenancy</strong> booking automatically marks the property <strong>Unavailable</strong>. For approved visits, confirm <strong>Visited</strong> or <strong>Not Visited</strong> by <strong>10:00 AM IST</strong> on the selected visit date. After 10:00 AM IST, unconfirmed visits expire and the tenant cannot post reviews.</p>
         ${reqs.length > 0 ? `
           <div class="table-wrap"><table>
-            <thead><tr><th>Tenant</th><th>Property</th><th>Details</th><th>Status</th><th>Decision</th></tr></thead>
+            <thead><tr><th>Tenant</th><th>Property</th><th>Details &amp; Date</th><th>Status</th><th>Visit Confirmation (10 AM IST)</th></tr></thead>
             <tbody>${reqs.map((r) => `
               <tr>
                 <td><strong>${esc(r.tenant_name)}</strong><div><span class="badge ${badgeClassForStatus(r.tenant_verification)}">${formatStatusLabel(r.tenant_verification)}</span></div><div class="form-hint">${esc(r.tenant_occupation || r.tenant_email)}</div></td>
                 <td><a href="#/property/${r.property_id}" style="font-weight:600;">${esc(r.property_title)}</a><div class="form-hint">${esc(r.locality)}</div></td>
                 <td style="max-width:250px;"><strong>${capFirst(r.request_type)}</strong> · ${esc(r.move_in_date || 'Flexible')} (${r.duration_months} mo)<div class="form-hint">${esc(r.message || 'No message')}</div></td>
-                <td><span class="badge ${badgeClassForStatus(r.status)}">${formatStatusLabel(r.status)}</span></td>
+                <td><span class="badge ${badgeClassForStatus(r.status)}">${formatStatusLabel(r.status)}</span>${(r.owner_note_clean || '') ? `<div class="form-hint">${esc(r.owner_note_clean)}</div>` : ''}</td>
                 <td>${r.status === 'pending'
                   ? `<div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="btn btn-mint btn-sm" onclick="App.decideRequest(${r.id}, 'approved')">Confirm</button><button type="button" class="btn btn-danger btn-sm" onclick="App.decideRequest(${r.id}, 'rejected')">Reject</button></div>`
-                  : `<span class="form-hint">${esc(r.owner_note || 'Decided')}</span>`}</td>
+                  : r.status === 'approved'
+                    ? (r.visit_status === 'visited'
+                      ? `<span class="badge badge-available">✓ Visited</span><div class="form-hint">Verified tenant can review</div>`
+                      : r.visit_status === 'not_visited'
+                        ? `<span class="badge badge-unavailable">Not Visited</span><div class="form-hint">Reviews locked</div>`
+                        : r.visit_status === 'missed'
+                          ? `<span class="badge badge-unavailable">Missed (10 AM Passed)</span><div class="form-hint">Deadline expired — no reviews</div>`
+                          : r.visit_can_confirm
+                            ? `<div style="display:flex;flex-direction:column;gap:5px;">
+                                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                                   <button type="button" class="btn btn-mint btn-sm" onclick="App.confirmVisit(${r.id}, 'visited')">Confirm Visited</button>
+                                   <button type="button" class="btn btn-danger btn-sm" onclick="App.confirmVisit(${r.id}, 'not_visited')">Not Visited</button>
+                                 </div>
+                                 <div class="form-hint">Cutoff: ${esc(r.visit_deadline_label)}</div>
+                               </div>`
+                            : `<span class="badge badge-not_verified">${formatStatusLabel(r.visit_status)}</span>`)
+                    : `<span class="form-hint">${esc(r.owner_note_clean || r.owner_note || 'Decided')}</span>`}</td>
               </tr>`).join('')}</tbody>
           </table></div>` : `<p class="section-sub">No booking requests yet.</p>`}
       </div>`;

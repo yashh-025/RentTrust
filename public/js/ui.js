@@ -67,6 +67,11 @@ function formatStatusLabel(status) {
     cancelled: 'Cancelled',
     published: 'Published',
     paid: 'Paid',
+    visited: 'Visited',
+    not_visited: 'Not Visited',
+    missed: 'Missed (10 AM Passed)',
+    awaiting: 'Awaiting Visit',
+    invalid_date: 'No Visit Date',
     available: 'Available',
     unavailable: 'Unavailable',
     sample: 'Standard',
@@ -77,11 +82,11 @@ function formatStatusLabel(status) {
 
 function badgeClassForStatus(status) {
   const s = String(status || '').toLowerCase();
-  if (['available', 'verified', 'approved', 'published', 'paid'].includes(s)) return 'badge-available';
-  if (['unavailable', 'rejected', 'cancelled', 'failed'].includes(s)) return 'badge-unavailable';
+  if (['available', 'verified', 'approved', 'published', 'paid', 'visited'].includes(s)) return 'badge-available';
+  if (['unavailable', 'rejected', 'cancelled', 'failed', 'not_visited', 'missed'].includes(s)) return 'badge-unavailable';
   if (['action_required'].includes(s)) return 'badge-action_required';
-  if (['pending', 'pending_review'].includes(s)) return 'badge-pending';
-  if (['not_verified', 'unsubmitted'].includes(s)) return 'badge-not_verified';
+  if (['pending', 'pending_review', 'pending_admin', 'pending_owner', 'awaiting'].includes(s)) return 'badge-pending';
+  if (['not_verified', 'unsubmitted', 'invalid_date'].includes(s)) return 'badge-not_verified';
   return 'badge-sample';
 }
 

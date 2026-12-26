@@ -1192,6 +1192,34 @@ const App = {
     });
   },
 
+  confirmVisit(bookingId, outcome) {
+    const isVisited = outcome === 'visited';
+    this.openDecisionModal({
+      title: isVisited ? 'Confirm Visit Successful' : 'Mark Tenant Not Visited',
+      subtitle: isVisited
+        ? 'Confirm the tenant visited on their selected date (before 10:00 AM IST). Verified tenants can then review this property & owner.'
+        : 'Mark this visit as Not Visited (no-show). The tenant will NOT be able to post any reviews on this property or owner.',
+      badgeText: isVisited ? 'Visited' : 'Not Visited',
+      badgeClass: isVisited ? 'badge-available' : 'badge-unavailable',
+      label: isVisited ? 'Visit note' : 'Reason / note',
+      placeholder: isVisited ? 'Tenant visited the property on time.' : 'Tenant did not arrive by 10:00 AM IST.',
+      defaultValue: isVisited ? 'Tenant visited the property on time.' : '',
+      required: !isVisited,
+      requiredError: 'Please add a short note when marking Not Visited.',
+      submitLabel: isVisited ? 'Confirm Visited' : 'Mark Not Visited',
+      submitClass: isVisited ? 'btn-mint' : 'btn-danger',
+      presets: isVisited
+        ? ['Tenant visited the property on time.', 'Completed site visit and showed the flat.']
+        : ['Tenant did not arrive by 10:00 AM IST.', 'Visit cancelled / tenant unreachable.'],
+      onSubmit: async (note) => {
+        await API.patch(`/api/owner/bookings/${bookingId}/visit`, { outcome, note });
+        toast(isVisited ? 'Visit confirmed! Verified tenant can now review.' : 'Marked Not Visited — reviews locked.', 'success');
+        await this.refreshSession();
+        await this.render();
+      },
+    });
+  },
+
   async toggleAvailability(propId, nextAvail) {
     try { await API.patch(`/api/owner/properties/${propId}`, { availability: nextAvail }); toast(`Marked ${nextAvail}.`, 'success'); await this.render(); } catch (err) { toast(err.message, 'error'); }
   },

@@ -285,6 +285,127 @@ async function getVerifiedProofPropertySet(userId) {
   return new Set(rows.map((r) => r.property_id));
 }
 
+const VISIT_MARKER_RE = /(?:\s*\|\s*|^)\[VISIT:(visited|not_visited)@([^\]]+)\]\s*$/;
+
+function splitVisitMarker(ownerNote) {
+  const raw = String(ownerNote || '');
+  const m = VISIT_MARKER_RE.exec(raw);
+  if (!m) return { clean: raw.trim(), outcome: null, confirmedAt: null };
+  return {
+    clean: raw.replace(VISIT_MARKER_RE, '').trim(),
+    outcome: m[1],
+    confirmedAt: m[2],
+  };
+}
+
+function setVisitMarker(ownerNote, outcome, isoTimestamp) {
+  const { clean } = splitVisitMarker(ownerNote);
+  const base = clean || '';
+  const marker = `[VISIT:${outcome}@${isoTimestamp}]`;
+  return base ? `${base} | ${marker}` : marker;
+}
+
+function getVisitDeadlineMs(dateStr) {
+  const s = String(dateStr || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const ms = Date.parse(`${s}T10:00:00+05:30`);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function enrichBookingVisit(b, nowMs = Date.now()) {
+  if (!b) return b;
+  const parsed = splitVisitMarker(b.owner_note);
+  const deadlineMs = getVisitDeadlineMs(b.move_in_date);
+  const cutoffPassed = deadlineMs !== null ? nowMs > deadlineMs : false;
+  let visitStatus = 'none';
+  let visitCanConfirm = false;
+  const visitDeadlineLabel = deadlineMs !== null ? `10:00 AM IST on ${b.move_in_date}` : 'No visit date';
+  if (b.status === 'approved') {
+    if (parsed.outcome === 'visited') {
+      visitStatus = 'visited';
+    } else if (parsed.outcome === 'not_visited') {
+      visitStatus = 'not_visited';
+    } else if (deadlineMs === null) {
+      visitStatus = 'invalid_date';
+    } else if (cutoffPassed) {
+      visitStatus = 'missed';
+    } else {
+      visitStatus = 'awaiting';
+      visitCanConfirm = true;
+    }
+  }
+  return {
+    ...b,
+    owner_note_clean: parsed.clean,
+    visit_status: visitStatus,
+    visit_confirmed_at: parsed.confirmedAt,
+    visit_cutoff_passed: cutoffPassed,
+    visit_can_confirm: visitCanConfirm,
+    visit_deadline_label: visitDeadlineLabel,
+  };
+}
+
+async function getTenantReviewEligibility(user, propId) {
+  const isProfileVerified = Boolean(user && user.verification_status === 'verified');
+  const bookings = await query(
+    "SELECT * FROM bookings WHERE property_id = ? AND tenant_id = ? AND status = 'approved' ORDER BY id DESC",
+    [propId, user.id]
+  );
+  const enriched = bookings.map((b) => enrichBookingVisit(b));
+  const visitedBooking = enriched.find((b) => b.visit_status === 'visited') || null;
+  const latest = enriched[0] || null;
+
+  if (!isProfileVerified && !visitedBooking) {
+    return {
+      eligible: false,
+      code: 'PROFILE_AND_VISIT_REQUIRED',
+      visited_booking: null,
+      reason: 'Both are mandatory to post a review: (1) verify your tenant profile in My Profile & Verification, and (2) Owner must confirm your visit as Visited by 10:00 AM IST on your selected visit date.',
+    };
+  }
+  if (!isProfileVerified) {
+    return {
+      eligible: false,
+      code: 'PROFILE_VERIFICATION_REQUIRED',
+      visited_booking: visitedBooking,
+      reason: 'Your visit was confirmed! Now complete Identity Verification in My Profile & Verification to unlock property and owner reviews.',
+    };
+  }
+  if (!visitedBooking) {
+    if (latest && latest.visit_status === 'not_visited') {
+      return {
+        eligible: false,
+        code: 'VISIT_NOT_COMPLETED',
+        visited_booking: null,
+        reason: `You cannot review this property or owner because the Owner marked your visit on ${latest.move_in_date || 'your visit date'} as Not Visited.`,
+      };
+    }
+    if (latest && latest.visit_status === 'missed') {
+      return {
+        eligible: false,
+        code: 'VISIT_CUTOFF_PASSED',
+        visited_booking: null,
+        reason: `The 10:00 AM IST visit confirmation window passed on ${latest.move_in_date} without Owner confirmation. Reviews are locked for this visit.`,
+      };
+    }
+    if (latest && latest.visit_status === 'awaiting') {
+      return {
+        eligible: false,
+        code: 'VISIT_AWAITING_CONFIRMATION',
+        visited_booking: null,
+        reason: `Your profile is verified! Reviews unlock once the Owner confirms you Visited by 10:00 AM IST on ${latest.move_in_date}.`,
+      };
+    }
+    return {
+      eligible: false,
+      code: 'VISIT_CONFIRMATION_REQUIRED',
+      visited_booking: null,
+      reason: 'Book a visit and have the Owner confirm you Visited (by 10:00 AM IST on your selected visit date) to unlock reviews.',
+    };
+  }
+  return { eligible: true, code: 'OK', visited_booking: visitedBooking, reason: '' };
+}
+
 function formatProperty(row, viewer, savedSet = new Set(), approvedPropertySet = new Set()) {
   const isOwner = viewer && viewer.id === row.owner_id;
   const isAdmin = viewer && viewer.role === 'admin';
@@ -949,16 +1070,19 @@ app.get('/api/properties/:id', asyncRoute(async (req, res) => {
   let myRequest = null;
   let myReview = null;
   let canReview = false;
+  let reviewBlockReason = '';
   let canRequest = false;
   let requestBlockReason = '';
 
   if (req.user) {
-    myRequest = await queryOne('SELECT * FROM bookings WHERE property_id = ? AND tenant_id = ? ORDER BY id DESC LIMIT 1', [propId, req.user.id]);
+    const rawMyReq = await queryOne('SELECT * FROM bookings WHERE property_id = ? AND tenant_id = ? ORDER BY id DESC LIMIT 1', [propId, req.user.id]);
+    myRequest = rawMyReq ? enrichBookingVisit(rawMyReq) : null;
     myReview = await queryOne("SELECT * FROM reviews WHERE property_id = ? AND tenant_id = ? AND target_type = 'property'", [propId, req.user.id]);
 
     if (req.user.role === 'tenant') {
-      const eligibleForReview = (myRequest && myRequest.status === 'approved') || proofSet.has(propId);
-      if (eligibleForReview && !myReview) canReview = true;
+      const elig = await getTenantReviewEligibility(req.user, propId);
+      if (elig.eligible && !myReview) canReview = true;
+      else if (!myReview) reviewBlockReason = elig.reason;
 
       if (row.availability !== 'Available') {
         requestBlockReason = 'This property is currently marked Unavailable.';
@@ -971,13 +1095,16 @@ app.get('/api/properties/:id', asyncRoute(async (req, res) => {
       }
     } else if (req.user.id === row.owner_id) {
       requestBlockReason = 'You are the owner of this listing.';
+      reviewBlockReason = 'Property owners cannot review their own listing.';
     } else {
       requestBlockReason = 'Bookings are available to Tenant accounts only.';
+      reviewBlockReason = 'Only verified tenants with a confirmed visit can post reviews.';
     }
   } else {
     requestBlockReason = row.verification_tier === 'verified'
       ? 'Log in via Tenant Login with a verified tenant profile to unlock owner contact and submit a booking.'
       : 'Log in via Tenant Login to save this home or request a visit.';
+    reviewBlockReason = 'Log in as a Verified Tenant and get the Owner to confirm your visit (by 10:00 AM IST on your selected visit date) to post a review.';
   }
 
   const similarRows = await query(`
@@ -987,7 +1114,7 @@ app.get('/api/properties/:id', asyncRoute(async (req, res) => {
     FROM properties p
     LEFT JOIN users u ON u.id = p.owner_id
     LEFT JOIN reviews r ON r.property_id = p.id
-    WHERE p.id != ? AND p.locality = ? AND p.verification_tier != 'rejected'
+    WHERE p.id != ? AND p.locality = ? AND p.verification_tier IN ('verified', 'sample')
     GROUP BY p.id, u.name
     LIMIT 3
   `, [propId, row.locality]);
@@ -998,6 +1125,7 @@ app.get('/api/properties/:id', asyncRoute(async (req, res) => {
     my_request: myRequest || null,
     my_review: myReview || null,
     can_review: canReview,
+    review_block_reason: reviewBlockReason,
     can_request: canRequest,
     request_block_reason: requestBlockReason,
     similar: similarRows.map((s) => formatProperty(s, req.user, savedSet, approvedSet)),
@@ -1040,19 +1168,29 @@ async function createBookingHandler(req, res) {
 
   const { request_type, move_in_date, duration_months, message } = req.body || {};
   const reqType = request_type === 'tenancy' ? 'tenancy' : 'visit';
+  const selectedDate = String(move_in_date || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedDate)) {
+    return res.status(400).json({ error: 'Please select a valid visit / move-in date.' });
+  }
+  const deadlineMs = Date.parse(`${selectedDate}T10:00:00+05:30`);
+  if (reqType === 'visit' && !Number.isNaN(deadlineMs) && Date.now() > deadlineMs) {
+    return res.status(400).json({
+      error: `The 10:00 AM IST visit confirmation window for ${selectedDate} has already passed. Please select tomorrow or a later date.`,
+    });
+  }
   const duration = Math.min(Math.max(Number(duration_months) || 11, 1), 36);
   const now = toSqlDate(new Date());
 
   const result = await execute(
     `INSERT INTO bookings (property_id, tenant_id, request_type, move_in_date, duration_months, message, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    [propId, req.user.id, reqType, String(move_in_date || '').trim(), duration, String(message || '').trim().slice(0, 1000), now]
+    [propId, req.user.id, reqType, selectedDate, duration, String(message || '').trim().slice(0, 1000), now]
   );
 
   const created = await queryOne('SELECT * FROM bookings WHERE id = ?', [Number(result.insertId)]);
-  await createNotification(property.owner_id, 'booking', 'New Booking Request', `${req.user.name} requested a ${reqType} for "${property.title}".`, '#/owner/bookings');
-  await createNotification(req.user.id, 'booking', 'Booking Request Sent', `Your ${reqType} request for "${property.title}" was sent to the owner.`, '#/dashboard/bookings');
-  await logAudit(req.user.id, 'BOOKING_CREATE', 'booking', created.id, `Tenant submitted ${reqType} booking for "${property.title}"`);
+  await createNotification(property.owner_id, 'booking', 'New Booking Request', `${req.user.name} requested a ${reqType} for "${property.title}" on ${selectedDate}.`, '#/owner/bookings');
+  await createNotification(req.user.id, 'booking', 'Booking Request Sent', `Your ${reqType} request for "${property.title}" (${selectedDate}) was sent. Reviews unlock only after your profile is Verified and Owner confirms Visited by 10:00 AM IST on that date.`, '#/dashboard/bookings');
+  await logAudit(req.user.id, 'BOOKING_CREATE', 'booking', created.id, `Tenant submitted ${reqType} booking for "${property.title}" on ${selectedDate}`);
   res.status(201).json({ request: created, booking: created });
 }
 
@@ -1078,14 +1216,16 @@ app.post('/api/properties/:id/reviews', requireRole('tenant'), asyncRoute(async 
   const property = await queryOne('SELECT id, title, owner_id FROM properties WHERE id = ?', [propId]);
   if (!property) return res.status(404).json({ error: 'Property not found.' });
 
-  const approvedBooking = await queryOne("SELECT id FROM bookings WHERE property_id = ? AND tenant_id = ? AND status = 'approved' ORDER BY id DESC LIMIT 1", [propId, req.user.id]);
+  const elig = await getTenantReviewEligibility(req.user, propId);
   const verifiedProof = await queryOne("SELECT id FROM tenancy_proofs WHERE property_id = ? AND tenant_id = ? AND status = 'verified' ORDER BY id DESC LIMIT 1", [propId, req.user.id]);
 
-  if (!approvedBooking && !verifiedProof) {
+  if (!elig.eligible) {
     return res.status(403).json({
-      error: 'Reviews are protected. Only tenants with an owner-approved booking or Admin-verified tenancy proof can post a review.',
+      error: elig.reason,
+      code: elig.code,
     });
   }
+  const approvedBooking = elig.visited_booking;
 
   const targetType = req.body?.target_type === 'owner' ? 'owner' : 'property';
   const existing = await queryOne('SELECT id FROM reviews WHERE property_id = ? AND tenant_id = ? AND target_type = ?', [propId, req.user.id, targetType]);
@@ -1948,13 +2088,25 @@ app.get('/api/tenant/dashboard', requireRole('tenant'), asyncRoute(async (req, r
       latestPaymentByBooking.set(pay.booking_id, pay);
     }
   }
-  const bookings = rawBookings.map((r) => ({
+  const isProfileVerified = req.user.verification_status === 'verified';
+  const bookings = rawBookings.map((r) => enrichBookingVisit({
     ...r,
     owner_contact: r.status === 'approved'
       ? { phone: r.contact_phone, email: r.contact_email, unlocked: true }
       : { phone: 'Unlocked on approval', email: '', unlocked: false },
     latest_payment: latestPaymentByBooking.get(r.id) || null,
   }));
+  const visitedPropIds = new Set(bookings.filter((b) => b.visit_status === 'visited').map((b) => b.property_id));
+  const strictEligibleProperties = isProfileVerified
+    ? bookings
+      .filter((b) => b.visit_status === 'visited' && visitedPropIds.has(b.property_id))
+      .reduce((acc, b) => {
+        if (!acc.some((p) => p.id === b.property_id)) {
+          acc.push({ id: b.property_id, title: b.property_title, locality: b.locality });
+        }
+        return acc;
+      }, [])
+    : [];
   const savedSet = new Set(savedRows.map((s) => s.id));
 
   res.json({
@@ -1966,7 +2118,7 @@ app.get('/api/tenant/dashboard', requireRole('tenant'), asyncRoute(async (req, r
     tenancy_proofs: tenancyProofs,
     saved_properties: savedRows.map((p) => formatProperty(p, req.user, savedSet, approvedSet)),
     reviews,
-    eligible_review_properties: eligibleProperties,
+    eligible_review_properties: strictEligibleProperties,
     notifications,
     unread_notifications: notifications.filter((n) => !n.is_read).length,
     payments: enrichedPayments,
@@ -2047,19 +2199,21 @@ app.get('/api/owner/dashboard', requireRole('owner'), asyncRoute(async (req, res
     latest_listing_payment: latestListingPayByProp.get(p.id) || null,
   }));
 
+  const enrichedBookings = incomingBookings.map((b) => enrichBookingVisit(b));
+
   res.json({
     user: sanitizeUser(req.user),
     stats: {
       total_listings: properties.length,
       verified_listings: properties.filter((p) => p.verification_tier === 'verified').length,
       pending_listings: properties.filter((p) => p.verification_tier === 'pending').length,
-      pending_requests: incomingBookings.filter((r) => r.status === 'pending').length,
-      approved_requests: incomingBookings.filter((r) => r.status === 'approved').length,
+      pending_requests: enrichedBookings.filter((r) => r.status === 'pending').length,
+      approved_requests: enrichedBookings.filter((r) => r.status === 'approved').length,
       pending_payments: incomingPayments.filter((p) => p.payment_status === 'pending').length,
     },
     properties,
-    incoming_requests: incomingBookings,
-    tenants: incomingBookings.filter((b) => b.status === 'approved'),
+    incoming_requests: enrichedBookings,
+    tenants: enrichedBookings.filter((b) => b.status === 'approved'),
     verifications,
     reviews: ownerReviews,
     notifications,
@@ -2352,15 +2506,86 @@ async function decideBookingHandler(req, res) {
     row.tenant_id,
     'booking',
     `Booking ${status === 'approved' ? 'Confirmed' : 'Rejected'}`,
-    `Your ${row.request_type} request for "${row.property_title}" was ${status}.${owner_note ? ` Note: ${owner_note}` : ''}`,
+    status === 'approved'
+      ? `Your ${row.request_type} request for "${row.property_title}" (${row.move_in_date || 'scheduled date'}) was approved! Owner must confirm Visited by 10:00 AM IST on ${row.move_in_date || 'your visit date'} to unlock reviews.${owner_note ? ` Note: ${owner_note}` : ''}`
+      : `Your ${row.request_type} request for "${row.property_title}" was rejected.${owner_note ? ` Note: ${owner_note}` : ''}`,
     '#/dashboard/bookings'
   );
   await logAudit(req.user.id, status === 'approved' ? 'BOOKING_APPROVE' : 'BOOKING_REJECT', 'booking', reqId, `${status.toUpperCase()} booking #${reqId} for "${row.property_title}"`);
-  res.json({ request: updated, booking: updated });
+  res.json({ request: enrichBookingVisit(updated), booking: enrichBookingVisit(updated) });
 }
 
 app.patch('/api/owner/requests/:id/decision', requireRole('owner', 'admin'), asyncRoute(decideBookingHandler));
 app.patch('/api/owner/bookings/:id/decision', requireRole('owner', 'admin'), asyncRoute(decideBookingHandler));
+
+// Owner confirms whether tenant Visited or Not Visited (strict 10:00 AM IST cutoff on selected visit date!)
+app.patch('/api/owner/bookings/:id/visit', requireRole('owner', 'admin'), asyncRoute(async (req, res) => {
+  const bookingId = Number(req.params.id);
+  const outcome = String(req.body?.outcome || '').toLowerCase();
+  if (!['visited', 'not_visited'].includes(outcome)) {
+    return res.status(400).json({ error: 'Outcome must be visited or not_visited.' });
+  }
+  const booking = await queryOne(
+    `SELECT b.*, p.owner_id, p.title AS property_title, u.name AS tenant_name, u.verification_status AS tenant_verification
+     FROM bookings b
+     JOIN properties p ON p.id = b.property_id
+     JOIN users u ON u.id = b.tenant_id
+     WHERE b.id = ?`,
+    [bookingId]
+  );
+  if (!booking) return res.status(404).json({ error: 'Booking not found.' });
+  if (req.user.role !== 'admin' && booking.owner_id !== req.user.id) {
+    return res.status(403).json({ error: 'You can only update visits for your own properties.' });
+  }
+  if (booking.status !== 'approved') {
+    return res.status(400).json({ error: 'Only approved bookings can be marked Visited or Not Visited.' });
+  }
+
+  const deadlineMs = getVisitDeadlineMs(booking.move_in_date);
+  if (outcome === 'visited') {
+    if (deadlineMs === null) {
+      return res.status(400).json({ error: 'This booking has no valid visit date (YYYY-MM-DD). Cannot confirm visit.' });
+    }
+    if (Date.now() > deadlineMs) {
+      return res.status(400).json({
+        error: `Visit confirmation deadline expired at 10:00 AM IST on ${booking.move_in_date}. The tenant can no longer be marked Visited or submit reviews.`,
+      });
+    }
+  }
+
+  const extraNote = String(req.body?.note || '').trim().slice(0, 220);
+  const existingClean = splitVisitMarker(booking.owner_note).clean;
+  const combinedNote = extraNote ? (existingClean ? `${existingClean} · ${extraNote}` : extraNote) : existingClean;
+  const isoStamp = new Date().toISOString();
+  const nextOwnerNote = setVisitMarker(combinedNote, outcome, isoStamp);
+
+  await execute('UPDATE bookings SET owner_note = ?, decided_at = ? WHERE id = ?', [nextOwnerNote, toSqlDate(new Date()), bookingId]);
+  const updated = enrichBookingVisit(await queryOne('SELECT * FROM bookings WHERE id = ?', [bookingId]));
+
+  if (outcome === 'visited') {
+    const profileOk = booking.tenant_verification === 'verified';
+    await createNotification(
+      booking.tenant_id,
+      'booking',
+      'Visit Confirmed — Successful!',
+      profileOk
+        ? `Owner confirmed your visit to "${booking.property_title}" (${booking.move_in_date}). Since your profile is verified, you can now submit a review!`
+        : `Owner confirmed your visit to "${booking.property_title}" (${booking.move_in_date}). Complete Identity Verification to unlock reviews!`,
+      profileOk ? '#/dashboard/reviews' : '#/dashboard/verification'
+    );
+  } else {
+    await createNotification(
+      booking.tenant_id,
+      'booking',
+      'Visit Marked Not Visited',
+      `Owner marked your visit to "${booking.property_title}" (${booking.move_in_date || 'scheduled date'}) as Not Visited.${extraNote ? ` Note: ${extraNote}` : ''} Reviews are locked for this property.`,
+      '#/dashboard/bookings'
+    );
+  }
+
+  await logAudit(req.user.id, `OWNER_VISIT_${outcome.toUpperCase()}`, 'booking', bookingId, `Marked booking #${bookingId} for "${booking.property_title}" as ${outcome}. ${extraNote}`);
+  res.json({ ok: true, booking: updated, visit_status: updated.visit_status });
+}));
 
 // =======================
 // Admin Portal (Strictly Admin role!)
@@ -2460,7 +2685,7 @@ app.get('/api/admin/overview', requireRole('admin'), asyncRoute(async (req, res)
     owner_verifications: verifications.filter((v) => v.role === 'owner'),
     tenancy_proofs: tenancyProofs,
     properties: propertiesWithFee,
-    bookings,
+    bookings: bookings.map((b) => enrichBookingVisit(b)),
     users,
     reviews,
     payments: enrichedPayments,

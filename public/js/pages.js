@@ -379,8 +379,14 @@ const Pages = {
               <strong>Request ${capFirst(myReq.status)}</strong>
               <span class="badge ${badgeClassForStatus(myReq.status)}">${esc(formatStatusLabel(myReq.status))}</span>
             </div>
-            <div style="margin-top:4px;font-size:0.83rem;">Type: ${esc(capFirst(myReq.request_type))} · Move-in: ${esc(myReq.move_in_date || 'Flexible')}</div>
-            ${myReq.owner_note ? `<div style="margin-top:6px;padding:8px 10px;background:rgba(255,255,255,0.65);border-radius:6px;font-size:0.82rem;"><strong>Owner note:</strong> ${esc(myReq.owner_note)}</div>` : ''}
+            <div style="margin-top:4px;font-size:0.83rem;">Type: ${esc(capFirst(myReq.request_type))} · Date: ${esc(myReq.move_in_date || 'Flexible')}</div>
+            ${myReq.status === 'approved' && myReq.visit_status && myReq.visit_status !== 'none'
+              ? `<div style="margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                   <span class="badge ${badgeClassForStatus(myReq.visit_status)}">${formatStatusLabel(myReq.visit_status)}</span>
+                   ${myReq.visit_status === 'awaiting' ? `<span class="form-hint">Confirm by ${esc(myReq.visit_deadline_label)}</span>` : ''}
+                 </div>`
+              : ''}
+            ${(myReq.owner_note_clean || myReq.owner_note) ? `<div style="margin-top:6px;padding:8px 10px;background:rgba(255,255,255,0.65);border-radius:6px;font-size:0.82rem;"><strong>Owner note:</strong> ${esc(myReq.owner_note_clean || myReq.owner_note)}</div>` : ''}
             ${myReq.status === 'pending'
               ? `<button type="button" class="btn btn-danger btn-sm" style="margin-top:10px;" onclick="App.cancelRequest(${myReq.id}, ${p.id})">Cancel request</button>`
               : ''}
@@ -403,10 +409,11 @@ const Pages = {
               </select>
             </div>
             <div class="field">
-              <label for="req-date">Preferred Move-in</label>
+              <label for="req-date">Visit / Move-in Date</label>
               <input id="req-date" name="move_in_date" type="date" min="${new Date().toISOString().slice(0, 10)}" class="input" required />
             </div>
           </div>
+          <div class="form-hint" style="margin:-6px 0 0;">Reviews unlock only when <strong>both</strong> are done: (1) Verified tenant profile, and (2) Owner confirms you <strong>Visited</strong> by <strong>10:00 AM IST</strong> on the selected date.</div>
           <div class="field">
             <label for="req-duration">Stay Duration (months)</label>
             <input id="req-duration" name="duration_months" type="number" min="1" max="36" value="11" class="input" />
@@ -431,7 +438,7 @@ const Pages = {
         <form id="review-form" data-property-id="${p.id}" class="panel-card" style="margin-bottom:20px;display:flex;flex-direction:column;gap:12px;background:var(--surface-50);">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <h4 style="margin:0;">Write your verified review</h4>
-            <span class="badge badge-verified">Eligible tenant</span>
+            <span class="badge badge-verified">Verified Profile + Visit Confirmed</span>
           </div>
           <div class="form-grid-2">
             <div class="field">
@@ -479,11 +486,11 @@ const Pages = {
             <span class="form-hint">Published after Admin review.</span>
           </div>
         </form>`
-      : `<div class="callout callout-mint" style="margin-bottom:18px;">
-          ${Icons.shieldCheck(17)}
+      : `<div class="callout ${data.my_review ? 'callout-mint' : 'callout-amber'}" style="margin-bottom:18px;">
+          ${data.my_review ? Icons.shieldCheck(17) : Icons.lock(17)}
           <div><strong>Review protected:</strong> ${data.my_review
             ? `You submitted a review (Status: <strong>${esc(formatStatusLabel(data.my_review.moderation_status || 'published'))}</strong>).`
-            : 'Only tenants with an owner-approved booking or verified tenancy proof for this home can submit a review.'}</div>
+            : esc(data.review_block_reason || 'Both a verified tenant profile and an Owner-confirmed visit (by 10:00 AM IST on your visit date) are required to post a review.')}</div>
         </div>`;
 
     return `
